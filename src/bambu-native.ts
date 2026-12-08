@@ -971,7 +971,11 @@ export async function printWithBambuNative(
     ]
       .filter((line) => line.startsWith("native_error=") || line.startsWith("native_print result=") || line.startsWith("local MQTT connection"))
       .join("; ");
-    throw new Error(`Bambu native ${options.cloud ? "cloud" : "local"} print failed (${result.resultCode})${detail ? `: ${detail}` : "."}`);
+    // BAMBU_NETWORK_SIGNED_ERROR: Bambu Studio shows "Your software is not signed, and some printing functions have been restricted."
+    const unsigned = result.updates.includes("native_print result=-26")
+      ? " Bambu's plug-in refused to sign the job for this helper (-26): a printer that is not in LAN Only mode with Developer Mode on accepts print commands only from Bambu's own signed software. Nothing was sent to the printer."
+      : "";
+    throw new Error(`Bambu native ${options.cloud ? "cloud" : "local"} print failed (${result.resultCode})${detail ? `: ${detail}` : "."}${unsigned}`);
   }
   return {
     status: "success",

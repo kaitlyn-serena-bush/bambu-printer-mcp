@@ -119,6 +119,8 @@ using SetExtraHttpHeaderFn = int (*)(void *, std::map<std::string, std::string>)
 using SetOnServerConnectedFn = int (*)(void *, std::function<void(int, int)>);
 using ConnectServerFn = int (*)(void *);
 using IsUserLoginFn = bool (*)(void *);
+using SetUserSelectedMachineFn = int (*)(void *, std::string);
+using SendMessageFn = int (*)(void *, std::string, std::string, int, int);
 using StartPrintFn = int (*)(void *, BBL::PrintParams, BBL::OnUpdateStatusFn, BBL::WasCancelledFn, std::function<bool(int, std::string)>);
 using StartSendGcodeToSdcardFn = int (*)(void *, BBL::PrintParams, BBL::OnUpdateStatusFn, BBL::WasCancelledFn, std::function<bool(int, std::string)>);
 #if defined(_WIN32)
@@ -139,6 +141,11 @@ void outputLine(const std::string &line) {
 [[noreturn]] void exitNow(int code) {
     std::cout.flush();
     std::cerr.flush();
+#if defined(_WIN32)
+    // _Exit still unloads DLLs on Windows, and the plug-in's worker threads
+    // crashed there (0xC0000409) after the result was reported.
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+#endif
     std::_Exit(code);
 }
 
@@ -930,6 +937,9 @@ struct ServerConnectionState {
     bool resolved = false;
     int returnCode = 0;
     int reasonCode = 0;
+    // The printer's cloud session: subscribed, and how many reports arrived.
+    bool printerConnected = false;
+    int printerMessages = 0;
 };
 
 // Print the way Bambu Studio's Print button does for a cloud-bound printer
@@ -956,6 +966,8 @@ void runCloud(NativeApi &api, bool probeOnly) {
     const auto connectServer = requiredSymbol<ConnectServerFn>(api.handle, "bambu_network_connect_server");
     const auto isUserLogin = requiredSymbol<IsUserLoginFn>(api.handle, "bambu_network_is_user_login");
     const auto startPrint = requiredSymbol<StartPrintFn>(api.handle, "bambu_network_start_print");
+    const auto setUserSelectedMachine = requiredSymbol<SetUserSelectedMachineFn>(api.handle, "bambu_network_set_user_selected_machine");
+    const auto sendMessage = requiredSymbol<SendMessageFn>(api.handle, "bambu_network_send_message");
 
     const std::string configDir = defaultConfigDir();
     void *agent = api.createAgent(configDir);
@@ -1011,6 +1023,38 @@ void runCloud(NativeApi &api, bool probeOnly) {
         server->cv.notify_all();
     });
     if (result != 0) fail("set_on_server_connected_fn failed: " + std::to_string(result));
+    // GUI_App's on_printer_connected: once the cloud has subscribed to the
+    // printer, ask for its full state and install its certificate. The plug-in
+    // learns from those reports whether the printer needs signed commands, and
+    // refuses start_print with -3140 until it has.
+    result = api.setPrinterConnected(agent, [agent, serial, server, sendMessage, &api](std::string devId) {
+        if (serial.empty() || (devId != serial && devId != "tunnel/" + serial)) return;
+        outputLine("native_cloud printer=connected");
+        const int pushAll = sendMessage(agent, serial,
+            R"({"pushing":{"sequence_id":"1","command":"pushall","version":1,"push_target":1}})", 0, 0);
+        const int version = sendMessage(agent, serial,
+            R"({"info":{"sequence_id":"2","command":"get_version"}})", 1, 0);
+        outputLine("native_request command=pushall result=" + std::to_string(pushAll) +
+                   " get_version=" + std::to_string(version));
+        api.installDeviceCert(agent, serial, false);
+        {
+            std::lock_guard<std::mutex> lock(server->mutex);
+            server->printerConnected = true;
+        }
+        server->cv.notify_all();
+    });
+    if (result != 0) fail("set_on_printer_connected_fn failed: " + std::to_string(result));
+    result = api.setMessage(agent, [agent, serial, server, &api](std::string devId, std::string message) {
+        if (serial.empty() || devId != serial) return;
+        // GUI_App::process_network_msg installs the certificate again on this signal.
+        if (message == "wait_info") api.installDeviceCert(agent, serial, false);
+        {
+            std::lock_guard<std::mutex> lock(server->mutex);
+            server->printerMessages++;
+        }
+        server->cv.notify_all();
+    });
+    if (result != 0) fail("set_on_message_fn failed: " + std::to_string(result));
     result = api.setCountryCode(agent, envOr("BAMBU_NATIVE_COUNTRY", "US"));
     if (result != 0) fail("set_country_code failed: " + std::to_string(result));
     result = api.start(agent);
@@ -1034,10 +1078,23 @@ void runCloud(NativeApi &api, bool probeOnly) {
         outputLine(std::string("native_cloud server=") +
                    (!resolved ? "pending" : server->returnCode == 0 ? "connected" : "failed"));
     }
+    if (!serial.empty()) {
+        // What Bambu Studio does when a cloud printer is selected in its device list.
+        result = setUserSelectedMachine(agent, serial);
+        outputLine("native_cloud select_machine result=" + std::to_string(result));
+        std::unique_lock<std::mutex> lock(server->mutex);
+        const auto deadline = std::chrono::steady_clock::now() +
+            std::chrono::seconds(std::max(1, intEnv("BAMBU_NATIVE_CLOUD_PRINTER_SECONDS", 20)));
+        server->cv.wait_until(lock, deadline, [&server]() { return server->printerConnected && server->printerMessages > 0; });
+        outputLine(std::string("native_cloud printer_session=") +
+                   (!server->printerConnected ? "pending" : server->printerMessages > 0 ? "reporting" : "silent"));
+    }
     if (probeOnly) {
         api.destroyAgent(agent);
         exitNow(0);
     }
+    // Let the certificate exchange that follows the first reports settle.
+    std::this_thread::sleep_for(std::chrono::seconds(2));
 
     BBL::PrintParams params = printParamsFromEnv(serial, host, token, file);
     params.connection_type = "cloud";
@@ -1058,13 +1115,23 @@ void runCloud(NativeApi &api, bool probeOnly) {
     };
 
     // Same boundary as the LAN route: the parent approves fresh printer state
-    // immediately before the job is handed to the plug-in.
-    outputLine("native_dispatch_request=1");
-    std::string authorization;
-    if (!std::getline(std::cin, authorization) || authorization != "native_dispatch_authorized=1") {
-        fail("native dispatch authorization was missing or rejected");
+    // immediately before each hand-over to the plug-in.
+    const int attempts = std::max(1, intEnv("BAMBU_NATIVE_CLOUD_ATTEMPTS", 4));
+    for (int attempt = 1; attempt <= attempts; attempt++) {
+        outputLine("native_dispatch_request=" + std::to_string(attempt));
+        std::string authorization;
+        if (!std::getline(std::cin, authorization) ||
+            authorization != "native_dispatch_authorized=" + std::to_string(attempt)) {
+            fail("native dispatch authorization was missing or rejected");
+        }
+        result = startPrint(agent, params, update, cancel, wait);
+        // -3140: the plug-in has not yet read the printer's signing requirement
+        // from its reports. Nothing was sent, so asking again cannot duplicate a job.
+        if (result != -3140 || attempt == attempts) break;
+        outputLine("native_retry reason=printer_info_not_ready attempt=" + std::to_string(attempt));
+        api.installDeviceCert(agent, serial, false);
+        std::this_thread::sleep_for(std::chrono::seconds(std::max(1, intEnv("BAMBU_NATIVE_CLOUD_RETRY_SECONDS", 5))));
     }
-    result = startPrint(agent, params, update, cancel, wait);
     outputLine("native_print result=" + std::to_string(result));
     // As for the LAN route: do not let plug-in teardown change an accepted job.
     exitNow(result == 0 ? 0 : 20);
