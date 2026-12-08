@@ -36,16 +36,21 @@ try {
     # Compile beside the target and rename so a running server never executes a
     # partially written helper.
     $temporary = "$Output.tmp.$PID.exe"
-    $flags = "/nologo /std:c++17 /O2 /MD /EHsc /W3 /utf-8 /DNDEBUG `"/Fo$buildDir\`" `"/Fe$temporary`" `"$source`""
-    if (Get-Command cl.exe -ErrorAction SilentlyContinue) {
-        cmd /c "cl.exe $flags"
-    } else {
+    # A batch file avoids cmd.exe's quote stripping for paths with spaces, and
+    # compiling inside the build folder keeps the object file out of the package.
+    $lines = @("@echo off")
+    if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
         $vcvars = Find-VcVars
         if (-not $vcvars) {
             throw "Microsoft's C++ compiler (cl.exe) was not found. Install the Visual Studio Build Tools with the 'Desktop development with C++' workload, then run this again."
         }
-        cmd /c "`"$vcvars`" >nul && cl.exe $flags"
+        $lines += "call `"$vcvars`" >nul || exit /b 1"
     }
+    $lines += "cd /d `"$buildDir`" || exit /b 1"
+    $lines += "cl.exe /nologo /std:c++17 /O2 /MD /EHsc /W3 /utf-8 /DNDEBUG `"/Fe$temporary`" `"$source`""
+    $batch = Join-Path $buildDir "build.cmd"
+    Set-Content -Path $batch -Value $lines -Encoding Ascii
+    & cmd.exe /d /c "`"$batch`""
     if ($LASTEXITCODE -ne 0) { throw "cl.exe failed with exit code $LASTEXITCODE." }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Output) | Out-Null
     Move-Item -Force $temporary $Output

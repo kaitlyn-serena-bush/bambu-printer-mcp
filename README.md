@@ -1144,7 +1144,7 @@ The script finds `cl.exe` through `vswhere` (or uses a Developer PowerShell's ow
 
 The server passes the helper Bambu Studio's plug-in, its certificates (`%ProgramFiles%\Bambu Studio\resources\cert`) and its settings folder (`%APPDATA%\BambuStudio`). `BAMBU_NATIVE_PLUGIN`, `BAMBU_NATIVE_CERT_DIR` and `BAMBU_NATIVE_CONFIG_DIR` select other locations, and `BAMBU_NATIVE_HELPER` another executable. Nothing is downloaded or redistributed. Unlike Linux, the plug-in is the copy Bambu Studio keeps up to date, so the helper reads the plug-in's version when it starts and refuses any other than 02.09.01.x and 02.09.02.x, whose `PrintParams` layout it was written against; `BAMBU_NATIVE_ALLOW_UNPINNED_PLUGIN=1` is a trusted override at your own risk. Without the helper, the plug-in, `BambuSource.dll` or the certificates, Windows keeps its previous behavior: stop, pause and heater-off use MQTT, and native print requests name what is missing before contacting the printer. Windows on Arm is not supported.
 
-Routing, safety checks and the authorization handshake are the same as described for macOS above. Validation: the Windows port is covered by mocked transport regressions only. It has not yet been compiled with MSVC or run against a printer, so treat a first Windows print as a test and watch it.
+Routing, safety checks and the authorization handshake are the same as described for macOS above. Validation (2026-12-08, contributor): built with MSVC 14.44 (Build Tools 2022) on Windows 11; `--check-plugin` loads Bambu Studio 02.09.01.70's plug-in and reads its version (02.09.01.54). No LAN print has been run from Windows yet, so treat a first one as a test and watch it.
 
 #### Native cloud route (no SD card)
 
@@ -1152,7 +1152,7 @@ The native route normally sends the job straight to the printer over the LAN, wh
 
 It uses the account Bambu Studio is signed in to: the helper starts the plug-in on Studio's own settings folder, which holds that session, and presents itself with Studio's version and install id read from `BambuStudio.conf`. Open Bambu Studio and sign in first; the printer must be bound to that account and not in LAN Only mode. The helper never sees or stores a password. The job file is uploaded to Bambu's servers, as with any Studio cloud print, and appears in the account's print history. Do not run it at the same moment Bambu Studio itself is sending a print.
 
-File inspection, AMS mapping, the fresh printer-state checks and the dispatch authorization are the same as for the LAN route; storage checks are skipped and `try_emmc_print` is rejected. `--probe-cloud` on the helper checks the sign-in and cloud connection without printing. Validation: mocked transport regressions only. The cloud route has not yet been run against Bambu's cloud or a printer on any operating system; on Linux the managed installation has no signed-in session unless `BAMBU_NATIVE_CONFIG_DIR` points at one.
+File inspection, AMS mapping, the fresh printer-state checks and the dispatch authorization are the same as for the LAN route; storage checks are skipped and `try_emmc_print` is rejected. `--probe-cloud` on the helper checks the sign-in and cloud connection without printing. Validation (2026-12-08, contributor): on Windows, `--probe-cloud` found Bambu Studio's signed-in session and connected to Bambu's cloud while Studio was open. No cloud print has been run yet on any operating system; on Linux the managed installation has no signed-in session unless `BAMBU_NATIVE_CONFIG_DIR` points at one.
 
 #### x2d_native_control
 

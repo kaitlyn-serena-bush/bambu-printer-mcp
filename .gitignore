@@ -55,3 +55,4 @@ native/*.dSYM/
 # Python bytecode from running the CAD engine's scripts
 __pycache__/
 *.pyc
+native/bambu-native-print.exe
