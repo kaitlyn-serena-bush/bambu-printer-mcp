@@ -125,7 +125,9 @@ failure is resolved. Use a GUI-sliced project when a CLI combination fails.
 X2D has its own preset, status identification, and slicing support. On macOS,
 x86-64 Linux and x64 Windows, `print_3mf` uses the optional native helper and Bambu's networking
 plug-in, after the shared print safety checks. The job goes to a ready SD card or
-USB stick, otherwise to internal storage (eMMC).
+USB stick, otherwise to internal storage (eMMC). `native_route: "cloud"` instead
+sends it through Bambu's cloud with Bambu Studio's signed-in account, with no card
+([details](../README.md#native-cloud-route-no-sd-card); not yet hardware-tested).
 See native setup for [macOS](../README.md#x2d-native-transport-macos),
 [Linux](../README.md#x2d-native-transport-linux) and
 [Windows](../README.md#x2d-native-transport-windows) (not yet hardware-tested). Other hosts, and

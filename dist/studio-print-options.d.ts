@@ -36,6 +36,14 @@ export type StudioPrintOptions = {
 /** Where Studio keeps BambuStudio.conf; BAMBU_STUDIO_CONFIG overrides it (empty: none). */
 export declare function studioConfigPath(): string | undefined;
 /**
+ * The client identity Studio sends Bambu's cloud (GUI_App::get_extra_header):
+ * its version and the per-install id it generated. Nothing else is read.
+ */
+export declare function readStudioClientIdentity(configPath?: string | undefined): {
+    version?: string;
+    deviceId?: string;
+};
+/**
  * The Send dialog options Studio saved for a printer type, and nothing else:
  * BambuStudio.conf also holds access codes, so only that one section is kept,
  * and a parse failure is reported without any of the file's text.

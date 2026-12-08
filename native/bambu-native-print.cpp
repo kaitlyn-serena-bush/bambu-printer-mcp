@@ -15,6 +15,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -113,6 +114,12 @@ using SendMessageToPrinterFn = int (*)(void *, std::string, std::string, int, in
 using InstallDeviceCertFn = void (*)(void *, std::string, bool);
 using UpdateCertFn = int (*)(void *);
 using StartLocalPrintFn = int (*)(void *, BBL::PrintParams, BBL::OnUpdateStatusFn, BBL::WasCancelledFn);
+// Cloud route: the signed-in session Bambu Studio keeps in its settings folder.
+using SetExtraHttpHeaderFn = int (*)(void *, std::map<std::string, std::string>);
+using SetOnServerConnectedFn = int (*)(void *, std::function<void(int, int)>);
+using ConnectServerFn = int (*)(void *);
+using IsUserLoginFn = bool (*)(void *);
+using StartPrintFn = int (*)(void *, BBL::PrintParams, BBL::OnUpdateStatusFn, BBL::WasCancelledFn, std::function<bool(int, std::string)>);
 using StartSendGcodeToSdcardFn = int (*)(void *, BBL::PrintParams, BBL::OnUpdateStatusFn, BBL::WasCancelledFn, std::function<bool(int, std::string)>);
 #if defined(_WIN32)
 using GetVersionFn = std::string (*)();
@@ -592,6 +599,48 @@ bool boolEnv(const char *name, bool fallback) {
     return value == "1" || value == "true" || value == "TRUE" || value == "yes";
 }
 
+// The job description shared by the LAN and cloud routes.
+BBL::PrintParams printParamsFromEnv(const std::string &serial, const std::string &host,
+                                    const std::string &token, const std::string &file) {
+    BBL::PrintParams params;
+    const std::string projectName = envOr("BAMBU_NATIVE_PROJECT_NAME", "native-mcp-job");
+    params.dev_id = serial;
+    params.task_name = envOr("BAMBU_NATIVE_TASK_NAME", projectName);
+    params.project_name = projectName;
+    params.preset_name = envOr("BAMBU_NATIVE_PRESET_NAME", projectName + "_plate_1");
+    params.filename = file;
+    params.dst_file = envOr("BAMBU_NATIVE_DST_FILE");
+    params.config_filename = envOr("BAMBU_NATIVE_CONFIG_FILE", file);
+    params.plate_index = intEnv("BAMBU_NATIVE_PLATE_INDEX", 1);
+    params.nozzle_mapping = envOr("BAMBU_NATIVE_NOZZLE_MAPPING");
+    params.ams_mapping = envOr("BAMBU_NATIVE_AMS_MAPPING");
+    params.ams_mapping2 = envOr("BAMBU_NATIVE_AMS_MAPPING2");
+    params.ams_mapping_info = envOr("BAMBU_NATIVE_AMS_MAPPING_INFO");
+    params.nozzles_info = envOr("BAMBU_NATIVE_NOZZLES_INFO");
+    params.connection_type = "lan";
+    params.dev_ip = host;
+    params.use_ssl_for_ftp = true;
+    params.use_ssl_for_mqtt = true;
+    params.username = "bblp";
+    params.password = token;
+    params.task_bed_leveling = boolEnv("BAMBU_NATIVE_BED_LEVELING", true);
+    params.task_flow_cali = boolEnv("BAMBU_NATIVE_FLOW_CALIBRATION", true);
+    params.task_vibration_cali = boolEnv("BAMBU_NATIVE_VIBRATION_CALIBRATION", true);
+    params.task_layer_inspect = boolEnv("BAMBU_NATIVE_LAYER_INSPECT", false);
+    params.task_record_timelapse = boolEnv("BAMBU_NATIVE_TIMELAPSE", false);
+    params.task_timelapse_use_internal = boolEnv("BAMBU_NATIVE_TIMELAPSE_INTERNAL", false);
+    params.task_use_ams = boolEnv("BAMBU_NATIVE_USE_AMS", true);
+    params.task_bed_type = bedTypeForNative(envOr("BAMBU_NATIVE_BED_TYPE", "textured_plate"));
+    params.auto_bed_leveling = intEnv("BAMBU_NATIVE_AUTO_BED_LEVELING", 0);
+    params.auto_flow_cali = intEnv("BAMBU_NATIVE_AUTO_FLOW_CALI", 0);
+    params.auto_offset_cali = intEnv("BAMBU_NATIVE_AUTO_OFFSET_CALI", 0);
+    params.extruder_cali_manual_mode = intEnv("BAMBU_NATIVE_EXTRUDER_CALI_MANUAL_MODE", -1);
+    params.task_ext_change_assist = boolEnv("BAMBU_NATIVE_EXTERNAL_CHANGE_ASSIST", false);
+    params.try_emmc_print = boolEnv("BAMBU_NATIVE_TRY_EMMC_PRINT", true);
+    params.print_type = envOr("BAMBU_NATIVE_PRINT_TYPE", "from_normal");
+    return params;
+}
+
 void requestPrinterState(NativeApi &api, void *agent, const std::string &serial) {
     const int pushAll = api.sendMessageToPrinter(
         agent,
@@ -835,42 +884,7 @@ void runOperation(NativeApi &api, NativeOperation operation) {
 
     std::this_thread::sleep_for(std::chrono::seconds(3));
 
-    BBL::PrintParams params;
-    const std::string projectName = envOr("BAMBU_NATIVE_PROJECT_NAME", "native-mcp-job");
-    params.dev_id = serial;
-    params.task_name = envOr("BAMBU_NATIVE_TASK_NAME", projectName);
-    params.project_name = projectName;
-    params.preset_name = envOr("BAMBU_NATIVE_PRESET_NAME", projectName + "_plate_1");
-    params.filename = file;
-    params.dst_file = envOr("BAMBU_NATIVE_DST_FILE");
-    params.config_filename = envOr("BAMBU_NATIVE_CONFIG_FILE", file);
-    params.plate_index = intEnv("BAMBU_NATIVE_PLATE_INDEX", 1);
-    params.nozzle_mapping = envOr("BAMBU_NATIVE_NOZZLE_MAPPING");
-    params.ams_mapping = envOr("BAMBU_NATIVE_AMS_MAPPING");
-    params.ams_mapping2 = envOr("BAMBU_NATIVE_AMS_MAPPING2");
-    params.ams_mapping_info = envOr("BAMBU_NATIVE_AMS_MAPPING_INFO");
-    params.nozzles_info = envOr("BAMBU_NATIVE_NOZZLES_INFO");
-    params.connection_type = "lan";
-    params.dev_ip = host;
-    params.use_ssl_for_ftp = true;
-    params.use_ssl_for_mqtt = true;
-    params.username = "bblp";
-    params.password = token;
-    params.task_bed_leveling = boolEnv("BAMBU_NATIVE_BED_LEVELING", true);
-    params.task_flow_cali = boolEnv("BAMBU_NATIVE_FLOW_CALIBRATION", true);
-    params.task_vibration_cali = boolEnv("BAMBU_NATIVE_VIBRATION_CALIBRATION", true);
-    params.task_layer_inspect = boolEnv("BAMBU_NATIVE_LAYER_INSPECT", false);
-    params.task_record_timelapse = boolEnv("BAMBU_NATIVE_TIMELAPSE", false);
-    params.task_timelapse_use_internal = boolEnv("BAMBU_NATIVE_TIMELAPSE_INTERNAL", false);
-    params.task_use_ams = boolEnv("BAMBU_NATIVE_USE_AMS", true);
-    params.task_bed_type = bedTypeForNative(envOr("BAMBU_NATIVE_BED_TYPE", "textured_plate"));
-    params.auto_bed_leveling = intEnv("BAMBU_NATIVE_AUTO_BED_LEVELING", 0);
-    params.auto_flow_cali = intEnv("BAMBU_NATIVE_AUTO_FLOW_CALI", 0);
-    params.auto_offset_cali = intEnv("BAMBU_NATIVE_AUTO_OFFSET_CALI", 0);
-    params.extruder_cali_manual_mode = intEnv("BAMBU_NATIVE_EXTRUDER_CALI_MANUAL_MODE", -1);
-    params.task_ext_change_assist = boolEnv("BAMBU_NATIVE_EXTERNAL_CHANGE_ASSIST", false);
-    params.try_emmc_print = boolEnv("BAMBU_NATIVE_TRY_EMMC_PRINT", true);
-    params.print_type = envOr("BAMBU_NATIVE_PRINT_TYPE", "from_normal");
+    BBL::PrintParams params = printParamsFromEnv(serial, host, token, file);
 
     const BBL::OnUpdateStatusFn update = [](int status, int code, std::string message) {
         outputLine("native_update status=" + std::to_string(status) + " code=" +
@@ -907,6 +921,152 @@ void runOperation(NativeApi &api, NativeOperation operation) {
     // their existing cleanup, and no dispatched print is replayed here.
     if (!uploadOnly) exitNow(result == 0 ? 0 : 20);
     destroyAgent();
+    exitNow(result == 0 ? 0 : 20);
+}
+
+struct ServerConnectionState {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool resolved = false;
+    int returnCode = 0;
+    int reasonCode = 0;
+};
+
+// Print the way Bambu Studio's Print button does for a cloud-bound printer
+// with no storage for a LAN upload (PrintJob.cpp, SendAttemptRoute::Cloud):
+// the plug-in uploads the job to Bambu's cloud with the account Bambu Studio
+// is signed in to, and the cloud hands it to the printer. Nothing is sent to
+// the printer directly, so no SD card and no LAN certificate are involved.
+// probeOnly stops after checking the sign-in and the cloud connection.
+void runCloud(NativeApi &api, bool probeOnly) {
+    if (!probeOnly && envOr("BAMBU_NATIVE_CONFIRM") != "1") {
+        throw std::runtime_error("refusing native print without BAMBU_NATIVE_CONFIRM=1");
+    }
+    const std::string host = envOr("BAMBU_NATIVE_HOST");
+    const std::string token = envOr("BAMBU_NATIVE_ACCESS_CODE");
+    const std::string serial = envOr("BAMBU_NATIVE_SERIAL");
+    const std::string file = envOr("BAMBU_NATIVE_FILE");
+    if (!probeOnly) {
+        if (serial.empty() || file.empty()) throw std::runtime_error("native cloud print requires serial and file");
+        if (!isRegularFile(file)) throw std::runtime_error("native print file is not readable: " + file);
+    }
+
+    const auto setExtraHttpHeader = requiredSymbol<SetExtraHttpHeaderFn>(api.handle, "bambu_network_set_extra_http_header");
+    const auto setOnServerConnected = requiredSymbol<SetOnServerConnectedFn>(api.handle, "bambu_network_set_on_server_connected_fn");
+    const auto connectServer = requiredSymbol<ConnectServerFn>(api.handle, "bambu_network_connect_server");
+    const auto isUserLogin = requiredSymbol<IsUserLoginFn>(api.handle, "bambu_network_is_user_login");
+    const auto startPrint = requiredSymbol<StartPrintFn>(api.handle, "bambu_network_start_print");
+
+    const std::string configDir = defaultConfigDir();
+    void *agent = api.createAgent(configDir);
+    if (!agent) throw std::runtime_error("bambu_network_create_agent returned null");
+    const auto fail = [&](const std::string &message) {
+        api.destroyAgent(agent);
+        throw std::runtime_error(message);
+    };
+
+    // Bambu Studio's own start order (GUI_App::on_init_network).
+    int result = api.setConfigDir(agent, configDir);
+    if (result != 0) fail("set_config_dir failed: " + std::to_string(result));
+    result = api.initLog(agent);
+    if (result != 0) fail("init_log failed: " + std::to_string(result));
+    result = api.setCertFile(agent, defaultCertDir(), envOr("BAMBU_NATIVE_CERT_FILE", "slicer_base64.cer"));
+    if (result != 0) fail("set_cert_file failed: " + std::to_string(result));
+
+    // The client identity Bambu Studio gives the plug-in (GUI_App::get_extra_header).
+    // The cloud creates print tasks for a known client only.
+    std::map<std::string, std::string> headers = {
+        {"X-BBL-Client-Type", "slicer"},
+        {"X-BBL-Client-Name", envOr("BAMBU_NATIVE_CLIENT_NAME", "BambuStudio")},
+        {"X-BBL-Client-Version", envOr("BAMBU_NATIVE_CLIENT_VERSION", "02.09.01.70")},
+#if defined(_WIN32)
+        {"X-BBL-OS-Type", "windows"},
+#elif defined(__APPLE__)
+        {"X-BBL-OS-Type", "macos"},
+#else
+        {"X-BBL-OS-Type", "linux"},
+#endif
+        {"X-BBL-Language", envOr("BAMBU_NATIVE_CLIENT_LANGUAGE", "en")},
+    };
+    const std::string osVersion = envOr("BAMBU_NATIVE_OS_VERSION");
+    if (!osVersion.empty()) headers["X-BBL-OS-Version"] = osVersion;
+    const std::string deviceId = envOr("BAMBU_NATIVE_CLIENT_DEVICE_ID");
+    if (!deviceId.empty()) headers["X-BBL-Device-ID"] = deviceId;
+    result = setExtraHttpHeader(agent, headers);
+    if (result != 0) fail("set_extra_http_header failed: " + std::to_string(result));
+
+    result = api.setQueueOnMain(agent, [](std::function<void()> callback) {
+        if (callback) callback();
+    });
+    if (result != 0) fail("set_queue_on_main_fn failed: " + std::to_string(result));
+    auto server = std::make_shared<ServerConnectionState>();
+    result = setOnServerConnected(agent, [server](int returnCode, int reasonCode) {
+        outputLine("native_server_connect return=" + std::to_string(returnCode) + " reason=" + std::to_string(reasonCode));
+        {
+            std::lock_guard<std::mutex> lock(server->mutex);
+            server->resolved = true;
+            server->returnCode = returnCode;
+            server->reasonCode = reasonCode;
+        }
+        server->cv.notify_all();
+    });
+    if (result != 0) fail("set_on_server_connected_fn failed: " + std::to_string(result));
+    result = api.setCountryCode(agent, envOr("BAMBU_NATIVE_COUNTRY", "US"));
+    if (result != 0) fail("set_country_code failed: " + std::to_string(result));
+    result = api.start(agent);
+    if (result != 0) fail("network start failed: " + std::to_string(result));
+
+    // start() restores the session Bambu Studio saved in its settings folder.
+    if (!isUserLogin(agent)) {
+        fail("no Bambu account is signed in for the cloud route: open Bambu Studio, sign in, and try again");
+    }
+    outputLine("native_cloud login=1");
+
+    result = connectServer(agent);
+    outputLine("native_cloud connect_server result=" + std::to_string(result));
+    {
+        // Bambu Studio does not wait for this before sending; the print task
+        // itself goes over HTTPS. Give the cloud session a moment and report it.
+        std::unique_lock<std::mutex> lock(server->mutex);
+        const bool resolved = server->cv.wait_for(
+            lock, std::chrono::seconds(std::max(1, intEnv("BAMBU_NATIVE_CLOUD_CONNECT_SECONDS", 10))),
+            [&server]() { return server->resolved; });
+        outputLine(std::string("native_cloud server=") +
+                   (!resolved ? "pending" : server->returnCode == 0 ? "connected" : "failed"));
+    }
+    if (probeOnly) {
+        api.destroyAgent(agent);
+        exitNow(0);
+    }
+
+    BBL::PrintParams params = printParamsFromEnv(serial, host, token, file);
+    params.connection_type = "cloud";
+    // What Bambu Studio records as the reason it did not use the LAN.
+    params.comments = envOr("BAMBU_NATIVE_COMMENTS", host.empty() ? "no_ip" : "no_sdcard");
+
+    const BBL::OnUpdateStatusFn update = [](int status, int code, std::string message) {
+        outputLine("native_update status=" + std::to_string(status) + " code=" +
+                   std::to_string(code) + " msg=" + message);
+    };
+    const BBL::WasCancelledFn cancel = []() { return false; };
+    // The plug-in asks whether the printer has picked the job up. Bambu Studio
+    // answers yes after watching its own device state (and on timeout); the
+    // server checks the printer's state itself after this helper reports.
+    const std::function<bool(int, std::string)> wait = [](int status, std::string) {
+        outputLine("native_wait status=" + std::to_string(status));
+        return true;
+    };
+
+    // Same boundary as the LAN route: the parent approves fresh printer state
+    // immediately before the job is handed to the plug-in.
+    outputLine("native_dispatch_request=1");
+    std::string authorization;
+    if (!std::getline(std::cin, authorization) || authorization != "native_dispatch_authorized=1") {
+        fail("native dispatch authorization was missing or rejected");
+    }
+    result = startPrint(agent, params, update, cancel, wait);
+    outputLine("native_print result=" + std::to_string(result));
+    // As for the LAN route: do not let plug-in teardown change an accepted job.
     exitNow(result == 0 ? 0 : 20);
 }
 
@@ -949,11 +1109,13 @@ int main(int argc, char **argv) {
         const bool probe = argc == 2 && std::strcmp(argv[1], "--probe") == 0;
         const bool mqttProbe = argc == 2 && std::strcmp(argv[1], "--probe-mqtt") == 0;
         const bool print = argc == 2 && std::strcmp(argv[1], "--print-authorized") == 0;
+        const bool cloudPrint = argc == 2 && std::strcmp(argv[1], "--print-cloud-authorized") == 0;
+        const bool cloudProbe = argc == 2 && std::strcmp(argv[1], "--probe-cloud") == 0;
         const bool upload = argc == 2 && std::strcmp(argv[1], "--upload") == 0;
         const bool command = argc == 2 && std::strcmp(argv[1], "--command") == 0;
         const bool authorizedCommand = argc == 2 && std::strcmp(argv[1], "--command-authorized") == 0;
-        if (!pluginCheck && !probe && !mqttProbe && !print && !upload && !command && !authorizedCommand) {
-            std::cerr << "usage: bambu-native-print --check-plugin|--probe|--probe-mqtt|--print-authorized|--upload|--command|--command-authorized" << std::endl;
+        if (!pluginCheck && !probe && !mqttProbe && !print && !cloudPrint && !cloudProbe && !upload && !command && !authorizedCommand) {
+            std::cerr << "usage: bambu-native-print --check-plugin|--probe|--probe-mqtt|--probe-cloud|--print-authorized|--print-cloud-authorized|--upload|--command|--command-authorized" << std::endl;
             return 2;
         }
         NativeApi api = loadApi();
@@ -965,6 +1127,8 @@ int main(int argc, char **argv) {
         if (probe) runProbe(api);
         if (mqttProbe) runMqttProbe(api);
         if (print) runOperation(api, NativeOperation::Print);
+        if (cloudPrint) runCloud(api, false);
+        if (cloudProbe) runCloud(api, true);
         if (upload) runOperation(api, NativeOperation::Upload);
         if (command) runOperation(api, NativeOperation::Command);
         if (authorizedCommand) runOperation(api, NativeOperation::AuthorizedCommand);

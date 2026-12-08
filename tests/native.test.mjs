@@ -63,18 +63,18 @@ if (${helperFails} && process.argv[2].startsWith('--command')) {
   console.error('native_error=simulated plug-in failure');
   process.exit(1);
 }
-if (${helperDelay} && (['--print-authorized', '--upload'].includes(process.argv[2]) || event.command.print?.temp > 0)) {
+if (${helperDelay} && (['--print-authorized', '--print-cloud-authorized', '--upload'].includes(process.argv[2]) || event.command.print?.temp > 0)) {
   await new Promise(resolve => setTimeout(resolve, ${helperDelay}));
   appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({kind:'sent'}) + '\\n');
 }
-if (['--print-authorized', '--command-authorized'].includes(process.argv[2])) {
+if (['--print-authorized', '--print-cloud-authorized', '--command-authorized'].includes(process.argv[2])) {
   const input = createInterface({input:process.stdin});
   const authorization = new Promise(resolve => input.once('line', resolve));
   console.log('native_dispatch_request=1');
   if (await authorization !== 'native_dispatch_authorized=1') process.exit(21);
   input.close();
   appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({kind:'dispatched'}) + '\\n');
-  if (${crashAfterDispatch} && process.argv[2] === '--print-authorized') process.exit(1);
+  if (${crashAfterDispatch} && process.argv[2].startsWith('--print')) process.exit(1);
 }
 console.log('native_print result=0');
 `, { mode: 0o755 });
@@ -835,6 +835,50 @@ test("X1C prints over the opt-in native route with the shared checks", async t =
   assert.equal(calls[0].useAMS, "true");
   assert.deepEqual(JSON.parse(calls[0].mapping), [0]);
   assert.ok(events.some(e => e.kind === "dispatched"));
+});
+
+// Bambu Studio's Print button sends through the cloud when a cloud-bound
+// printer has no storage for a LAN upload; native_route "cloud" does the same.
+test("X1C prints over the native cloud route without a card or internal-printing support", async t => {
+  const s = await server(t, { model: "x1c", printer: "x1c" });
+  const result = await s.print({ connection_mode: "bambu_native", native_route: "cloud", ams_slots: [0] });
+  assert.notEqual(result.isError, true, JSON.stringify(result));
+  const events = await s.events();
+  assert.equal(events.some(e => ["ftp", "mqtt"].includes(e.kind)), false);
+  const calls = events.filter(e => e.kind === "helper");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].mode, "--print-cloud-authorized");
+  assert.equal(calls[0].tryEmmc, "false");
+  assert.deepEqual(JSON.parse(calls[0].mapping), [0]);
+  const order = events.map(e => e.kind);
+  assert.ok(order.lastIndexOf("status") > order.indexOf("helper"), "fresh printer state is checked at dispatch");
+  assert.equal(events.filter(e => e.kind === "dispatched").length, 1);
+  assert.match(JSON.stringify(result), /bambu:\/\/\/cloud/);
+});
+
+test("the server default BAMBU_NATIVE_PRINT_ROUTE=cloud selects the cloud route", async t => {
+  const s = await server(t, { model: "x1c", printer: "x1c", env: { BAMBU_NATIVE_PRINT_ROUTE: "cloud" } });
+  const result = await s.print({ connection_mode: "bambu_native", ams_slots: [0] });
+  assert.notEqual(result.isError, true, JSON.stringify(result));
+  assert.equal((await s.events()).find(e => e.kind === "helper").mode, "--print-cloud-authorized");
+});
+
+test("the native cloud route keeps the fresh printer-state check", async t => {
+  const s = await server(t, { model: "x1c", printer: "x1c", state: "RUNNING" });
+  const result = await s.print({ connection_mode: "bambu_native", native_route: "cloud", ams_slots: [0] });
+  assert.equal(result.isError, true, JSON.stringify(result));
+  assert.equal((await s.events()).some(e => ["helper", "dispatched"].includes(e.kind)), false);
+});
+
+for (const [label, args, message] of [
+  ["an unknown native_route", { native_route: "usb" }, /native_route must be/],
+  ["try_emmc_print on the cloud route", { native_route: "cloud", try_emmc_print: true }, /does not apply to native_route cloud/],
+]) test(`X1C native print rejects ${label} before the helper`, async t => {
+  const s = await server(t, { model: "x1c", printer: "x1c", storage: { sdcard: true } });
+  const result = await s.print({ connection_mode: "bambu_native", ams_slots: [0], ...args });
+  assert.equal(result.isError, true, JSON.stringify(result));
+  assert.match(result.content[0].text, message);
+  assert.equal((await s.events()).some(e => e.kind === "helper"), false);
 });
 
 test("X1C keeps direct MQTT/FTPS as its default print route", async t => {

@@ -215,7 +215,7 @@ function nativeExternalStorage(tryEmmcPrint: boolean | undefined, raw: unknown, 
 
 function assertNativeInternalStorage(model: string, raw: unknown): void {
   if (model === "x1c" && !internalPrintingSupported(raw)) {
-    throw new Error("X1C internal printing is not advertised in the fresh status. Use a ready SD card or USB stick; unsupported internal storage requests are refused.");
+    throw new Error("X1C internal printing is not advertised in the fresh status. Use a ready SD card or USB stick, or native_route \"cloud\" to send through Bambu's cloud as Bambu Studio does; unsupported internal storage requests are refused.");
   }
 }
 
@@ -2006,7 +2006,7 @@ class BambuPrinterMCPServer {
     host: string,
     bambuSerial: string,
     bambuToken: string,
-    native?: { onUpdate?: BambuNativeUpdateCallback; signal?: AbortSignal }
+    native?: { onUpdate?: BambuNativeUpdateCallback; signal?: AbortSignal; cloud?: boolean }
   ): Promise<Record<string, unknown>> {
     if (!args?.three_mf_path) {
       throw new Error("Missing required parameter: three_mf_path");
@@ -2184,7 +2184,10 @@ class BambuPrinterMCPServer {
 
       assertActive();
       if (native) {
-        const externalStorage = nativeExternalStorage(args?.try_emmc_print, confirmedStatus.raw, printModel);
+        // The cloud route stores nothing over the LAN: Bambu's cloud hands the
+        // job to the printer, so no card or internal-printing support is needed.
+        const cloud = native.cloud === true;
+        const externalStorage = cloud ? undefined : nativeExternalStorage(args?.try_emmc_print, confirmedStatus.raw, printModel);
         if (externalStorage && externalStorageState(confirmedStatus.raw) !== "normal") {
           throw new Error("External storage was requested, but the printer reports no ready SD card or USB stick.");
         }
@@ -2206,6 +2209,7 @@ class BambuPrinterMCPServer {
           extruderCaliManualMode: studio.extruder_cali_manual_mode,
           timelapse: params.task_record_timelapse as boolean,
           externalStorage,
+          cloud, internalPrinting: cloud && internalPrintingSupported(confirmedStatus.raw),
         }, native.onUpdate, { signal: native.signal, assertActive, beforeDispatch: async () => {
           assertActive();
           const dispatchStatus = await this.bambu.getSafetyStatus(devIp, devId, password || bambuToken);
@@ -2214,7 +2218,7 @@ class BambuPrinterMCPServer {
           if (externalStorage && externalStorageState(dispatchStatus.raw) !== "normal") {
             throw new Error("The printer's SD card or USB stick is no longer ready. Check it and start the print again.");
           }
-          if (!externalStorage) assertNativeInternalStorage(printModel, dispatchStatus.raw);
+          if (externalStorage === false) assertNativeInternalStorage(printModel, dispatchStatus.raw);
           assertActive();
           this.bambu.recordFlightDispatch(devIp,devId,remoteFileName,requirements,resumeFile);
           markPrintCommandSent();
@@ -2340,9 +2344,15 @@ class BambuPrinterMCPServer {
     assertBambuNativeAvailable();
     const model = await this.resolveBambuModel(args.bambu_model);
     if (!NATIVE_ROUTE_MODELS.has(model)) throw new Error(NATIVE_ROUTE_RESTRICTION);
+    const route = String(args.native_route ?? process.env.BAMBU_NATIVE_PRINT_ROUTE ?? "lan").trim().toLowerCase() || "lan";
+    if (!["lan", "cloud"].includes(route)) throw new Error('native_route must be "lan" or "cloud".');
+    const cloud = route === "cloud";
+    if (cloud && args.try_emmc_print !== undefined) {
+      throw new Error("try_emmc_print does not apply to native_route cloud: Bambu's cloud delivers the job to the printer.");
+    }
     return this.print3mfViaBambuNetwork(
       { ...args, bambu_model: model, connection_type: "lan", bambu_network_method: "start_local_print" },
-      host, bambuSerial, bambuToken, { onUpdate, signal }
+      host, bambuSerial, bambuToken, { onUpdate, signal, cloud }
     );
   }
 
@@ -3670,6 +3680,7 @@ class BambuPrinterMCPServer {
                   description: "Print path: bambu_connect hands a printable file to the signed-in Bambu Connect app for cloud-mode review; X2D otherwise defaults to bambu_native (Bambu Studio's installed local networking plug-in, storing the job on a ready SD card or USB stick, otherwise internal eMMC); X1C may opt in to bambu_native, for example when its firmware refuses FTPS uploads with 553; lan_mqtt_ftps is the legacy direct MQTT/FTPS path; bambu_network uses the FULU bridge."
                 },
                 try_emmc_print: { type: "boolean", description: "X2D native printing: true stores the job on internal storage (eMMC), false on the SD card or USB stick (refused unless the printer reports one ready). Omit to use the card when ready, else eMMC; X1C requires fresh advertised internal-printing support before using eMMC. BAMBU_NATIVE_TRY_EMMC_PRINT sets a server default." },
+                native_route: { type: "string", enum: ["lan", "cloud"], description: "With connection_mode bambu_native: lan (default) sends the job straight to the printer, which needs a ready SD card or USB stick, or internal-printing support; cloud sends it through Bambu's cloud with the account Bambu Studio is signed in to, as Studio's Print button does for a cloud-bound printer without a card. The cloud route needs no card, uploads the job to Bambu's servers, and requires the printer to be bound to that account and not in LAN Only mode. The same file inspection, AMS mapping and fresh printer-state checks apply. BAMBU_NATIVE_PRINT_ROUTE sets a server default." },
                 connection_type: { type: "string", enum: ["cloud", "lan"], description: "BambuNetwork connection type when connection_mode is bambu_network; cloud uses restored internet printing, lan uses local bridge printing." },
                 bambu_network_method: { type: "string", enum: BAMBU_NETWORK_PRINT_METHODS, description: "FULU print method when connection_mode is bambu_network; defaults to start_local_print for lan, and for cloud to Bambu Studio's order: start_local_print_with_record, then start_print if that fails." },
                 dev_id: { type: "string", description: "Bambu device id for FULU BambuNetwork printing; defaults to BAMBU_DEV_ID or BAMBU_SERIAL." },

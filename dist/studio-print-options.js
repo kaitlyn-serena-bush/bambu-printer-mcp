@@ -72,6 +72,26 @@ export function studioConfigPath() {
     return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "BambuStudio", "BambuStudio.conf");
 }
 /**
+ * The client identity Studio sends Bambu's cloud (GUI_App::get_extra_header):
+ * its version and the per-install id it generated. Nothing else is read.
+ */
+export function readStudioClientIdentity(configPath = studioConfigPath()) {
+    if (!configPath)
+        return {};
+    try {
+        const stat = fs.statSync(configPath);
+        if (!stat.isFile() || stat.size > 16 * 1024 * 1024)
+            return {};
+        const text = fs.readFileSync(configPath, "utf8");
+        const app = JSON.parse(text.split("\n").filter(line => !line.trimStart().startsWith("#")).join("\n"))?.app;
+        const pick = (value, pattern) => typeof value === "string" && pattern.test(value) ? value : undefined;
+        return { version: pick(app?.version, /^\d{2}\.\d{2}\.\d{2}\.\d{2}$/), deviceId: pick(app?.slicer_uuid, /^[0-9a-fA-F-]{8,64}$/) };
+    }
+    catch {
+        return {};
+    }
+}
+/**
  * The Send dialog options Studio saved for a printer type, and nothing else:
  * BambuStudio.conf also holds access codes, so only that one section is kept,
  * and a parse failure is reported without any of the file's text.

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readStudioClientIdentity } from "./studio-print-options.js";
 function firstExistingExecutable(candidates) {
     return candidates.find((candidate) => {
         try {
@@ -315,7 +316,7 @@ export async function interruptNativeOperations(serial) {
 function runNativeHelper(mode, env, timeoutMs, onUpdate, execution = {}) {
     execution.signal?.throwIfAborted();
     execution.assertActive?.();
-    const needsAuthorization = mode === "--print-authorized" || mode === "--command-authorized";
+    const needsAuthorization = mode === "--print-authorized" || mode === "--print-cloud-authorized" || mode === "--command-authorized";
     if (needsAuthorization && typeof execution.beforeDispatch !== "function") {
         throw new Error("Native dispatch requires a beforeDispatch fresh-state check.");
     }
@@ -777,10 +778,19 @@ export async function printWithBambuNative(options, onUpdate, execution) {
     if (typeof execution?.beforeDispatch !== "function") {
         throw new Error("Native printing requires a beforeDispatch fresh-state check.");
     }
+    // Cloud route: Bambu Studio's signed-in session sends the job through
+    // Bambu's cloud, as its Print button does when the printer has no storage
+    // for a LAN upload. The helper is told who Studio says it is.
+    const studio = options.cloud ? readStudioClientIdentity() : {};
     const result = await runNativeHelper(
-    // Older compiled helpers reject this mode before connecting or printing.
-    "--print-authorized", {
+    // Older compiled helpers reject these modes before connecting or printing.
+    options.cloud ? "--print-cloud-authorized" : "--print-authorized", {
         ...process.env,
+        ...(options.cloud ? {
+            ...(studio.version ? { BAMBU_NATIVE_CLIENT_VERSION: process.env.BAMBU_NATIVE_CLIENT_VERSION?.trim() || studio.version } : {}),
+            ...(studio.deviceId ? { BAMBU_NATIVE_CLIENT_DEVICE_ID: process.env.BAMBU_NATIVE_CLIENT_DEVICE_ID?.trim() || studio.deviceId } : {}),
+            BAMBU_NATIVE_OS_VERSION: os.release(),
+        } : {}),
         BAMBU_NATIVE_CONFIRM: "1",
         BAMBU_NATIVE_HOST: options.host,
         BAMBU_NATIVE_SERIAL: options.serial,
@@ -809,8 +819,11 @@ export async function printWithBambuNative(options, onUpdate, execution) {
         ...(options.autoOffsetCali === undefined ? {} : { BAMBU_NATIVE_AUTO_OFFSET_CALI: String(options.autoOffsetCali) }),
         ...(options.extruderCaliManualMode === undefined ? {} : { BAMBU_NATIVE_EXTRUDER_CALI_MANUAL_MODE: String(options.extruderCaliManualMode) }),
         BAMBU_NATIVE_TIMELAPSE: boolEnv(options.timelapse, false),
-        ...(options.externalStorage === undefined ? {} : { BAMBU_NATIVE_TRY_EMMC_PRINT: String(!options.externalStorage) }),
-    }, 300000, onUpdate, execution);
+        ...(options.cloud ? { BAMBU_NATIVE_TRY_EMMC_PRINT: String(options.internalPrinting === true) }
+            : options.externalStorage === undefined ? {} : { BAMBU_NATIVE_TRY_EMMC_PRINT: String(!options.externalStorage) }),
+    }, 
+    // A cloud job is uploaded to Bambu's servers before the printer is told.
+    options.cloud ? 600000 : 300000, onUpdate, execution);
     if (result.resultCode !== 0) {
         const explicitRejection = result.updates.some(line => /^native_print result=-?[1-9]\d*$/.test(line));
         if (result.authorizedAttempts > 0 && (result.updates.includes("native_print result=0") || (result.signal && !explicitRejection))) {
@@ -822,12 +835,12 @@ export async function printWithBambuNative(options, onUpdate, execution) {
         ]
             .filter((line) => line.startsWith("native_error=") || line.startsWith("native_print result=") || line.startsWith("local MQTT connection"))
             .join("; ");
-        throw new Error(`Bambu native local print failed (${result.resultCode})${detail ? `: ${detail}` : "."}`);
+        throw new Error(`Bambu native ${options.cloud ? "cloud" : "local"} print failed (${result.resultCode})${detail ? `: ${detail}` : "."}`);
     }
     return {
         status: "success",
-        route: "bambu:///local",
-        ...(options.externalStorage === undefined ? {} : { storage: options.externalStorage ? "external" : "internal" }),
+        route: options.cloud ? "bambu:///cloud" : "bambu:///local",
+        ...(options.cloud || options.externalStorage === undefined ? {} : { storage: options.externalStorage ? "external" : "internal" }),
         updates: result.updates,
     };
 }

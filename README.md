@@ -1146,6 +1146,14 @@ The server passes the helper Bambu Studio's plug-in, its certificates (`%Program
 
 Routing, safety checks and the authorization handshake are the same as described for macOS above. Validation: the Windows port is covered by mocked transport regressions only. It has not yet been compiled with MSVC or run against a printer, so treat a first Windows print as a test and watch it.
 
+#### Native cloud route (no SD card)
+
+The native route normally sends the job straight to the printer over the LAN, which on an X1C needs a ready SD card or USB stick unless the printer advertises internal printing. Bambu Studio's Print button has a second path for a cloud-bound printer without a card: it uploads the job to Bambu's cloud, and the cloud hands it to the printer. `native_route: "cloud"` on `print_3mf` (with `connection_mode: "bambu_native"`), or `BAMBU_NATIVE_PRINT_ROUTE=cloud` as a server default, takes that path through the same plug-in call (`start_print`).
+
+It uses the account Bambu Studio is signed in to: the helper starts the plug-in on Studio's own settings folder, which holds that session, and presents itself with Studio's version and install id read from `BambuStudio.conf`. Open Bambu Studio and sign in first; the printer must be bound to that account and not in LAN Only mode. The helper never sees or stores a password. The job file is uploaded to Bambu's servers, as with any Studio cloud print, and appears in the account's print history. Do not run it at the same moment Bambu Studio itself is sending a print.
+
+File inspection, AMS mapping, the fresh printer-state checks and the dispatch authorization are the same as for the LAN route; storage checks are skipped and `try_emmc_print` is rejected. `--probe-cloud` on the helper checks the sign-in and cloud connection without printing. Validation: mocked transport regressions only. The cloud route has not yet been run against Bambu's cloud or a printer on any operating system; on Linux the managed installation has no signed-in session unless `BAMBU_NATIVE_CONFIG_DIR` points at one.
+
 #### x2d_native_control
 
 This optional X2D metadata tool accepts `ams_filament_setting` and `extrusion_cali_sel`, plus the read-only queries `extrusion_cali_get`, `extrusion_cali_get_result`, and `flowrate_get_result`. It validates command fields, numeric metadata, and AMS unit/slot selection. Motion, filament loading, heating, safety-setting changes, and task control are not exposed through raw JSON; use the dedicated checked tools where available. A metadata declaration does not verify the physical spool contents.

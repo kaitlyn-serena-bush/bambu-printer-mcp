@@ -24,6 +24,10 @@ export type BambuNativePrintOptions = {
     autoOffsetCali?: number;
     extruderCaliManualMode?: number;
     timelapse?: boolean;
+    /** Send through Bambu's cloud with Bambu Studio's signed-in account instead of the LAN. */
+    cloud?: boolean;
+    /** Cloud route: whether fresh status advertises internal-storage printing (Studio's could_emmc_print). */
+    internalPrinting?: boolean;
     /** true: the SD card or USB stick; false: internal storage (eMMC); unset: BAMBU_NATIVE_TRY_EMMC_PRINT or internal. Reported as the requested storage. */
     externalStorage?: boolean;
 };
