@@ -1,4 +1,11 @@
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define _CRT_SECURE_NO_WARNINGS
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -14,7 +21,7 @@
 #include <sstream>
 #include <string>
 #include <sys/stat.h>
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(_WIN32)
 #include <pwd.h>
 #include <unistd.h>
 #endif
@@ -107,6 +114,9 @@ using InstallDeviceCertFn = void (*)(void *, std::string, bool);
 using UpdateCertFn = int (*)(void *);
 using StartLocalPrintFn = int (*)(void *, BBL::PrintParams, BBL::OnUpdateStatusFn, BBL::WasCancelledFn);
 using StartSendGcodeToSdcardFn = int (*)(void *, BBL::PrintParams, BBL::OnUpdateStatusFn, BBL::WasCancelledFn, std::function<bool(int, std::string)>);
+#if defined(_WIN32)
+using GetVersionFn = std::string (*)();
+#endif
 
 std::mutex output_mutex;
 
@@ -130,9 +140,58 @@ std::string envOr(const char *name, const std::string &fallback = {}) {
     return value && *value ? std::string(value) : fallback;
 }
 
+bool isRegularFile(const std::string &path);
+
+#if defined(_WIN32)
+// The plug-in and its callers exchange UTF-8 std::string paths; Win32 loading
+// and file checks need UTF-16.
+std::wstring widen(const std::string &text) {
+    if (text.empty()) return {};
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (length <= 0) return std::wstring(text.begin(), text.end());
+    std::wstring wide(static_cast<size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), length);
+    return wide;
+}
+
+std::string lastErrorText(DWORD code = GetLastError()) {
+    if (code == 0) return {};
+    char buffer[512] = {};
+    const DWORD length = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code,
+                                        MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), buffer, sizeof(buffer), nullptr);
+    std::string text(buffer, length);
+    while (!text.empty() && (text.back() == '\r' || text.back() == '\n' || text.back() == ' ' || text.back() == '.')) text.pop_back();
+    return "error " + std::to_string(code) + (text.empty() ? std::string() : ": " + text);
+}
+
+std::string directoryOf(const std::string &path) {
+    const std::string::size_type slash = path.find_last_of("\\/");
+    return slash == std::string::npos ? std::string(".") : path.substr(0, slash);
+}
+
+// Load a library by full path. Its own directory is searched for the DLLs it
+// imports, so the plug-in finds the libraries Bambu Studio installs beside it.
+HMODULE loadLibraryAt(const std::string &path) {
+    return LoadLibraryExW(widen(path).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+#endif
+
+bool isRegularFile(const std::string &path) {
+#if defined(_WIN32)
+    const DWORD attributes = GetFileAttributesW(widen(path).c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat fileStat {};
+    return stat(path.c_str(), &fileStat) == 0 && S_ISREG(fileStat.st_mode);
+#endif
+}
+
 std::string homeDir() {
 #if defined(__APPLE__)
     return envOr("HOME", "/Users/Shared");
+#elif defined(_WIN32)
+    // Match Node's os.homedir(), which reads USERPROFILE.
+    return envOr("USERPROFILE", "C:\\Users\\Public");
 #else
     // Match Node's os.homedir() so the server and helper agree without HOME.
     const std::string home = envOr("HOME");
@@ -143,11 +202,6 @@ std::string homeDir() {
 }
 
 #if defined(__APPLE__)
-bool isRegularFile(const std::string &path) {
-    struct stat fileStat {};
-    return stat(path.c_str(), &fileStat) == 0 && S_ISREG(fileStat.st_mode);
-}
-
 std::string defaultPluginPath() {
     // Bambu Connect ships the current X2D networking plug-in. Prefer it when
     // present; older Bambu Studio installations remain a compatible fallback.
@@ -163,6 +217,26 @@ std::string defaultConfigDir() {
 
 std::string defaultCertDir() {
     return envOr("BAMBU_NATIVE_CERT_DIR", "/Applications/BambuStudio.app/Contents/Resources/cert");
+}
+#elif defined(_WIN32)
+// Windows borrows Bambu Studio's own installation, as macOS does. The server
+// passes the resolved paths explicitly; these defaults serve direct use and
+// mirror bambuNativeWindowsPaths() in src/bambu-native.ts.
+std::string studioDataDir() {
+    return envOr("APPDATA", homeDir() + "\\AppData\\Roaming") + "\\BambuStudio";
+}
+
+std::string defaultPluginPath() {
+    return studioDataDir() + "\\plugins\\bambu_networking.dll";
+}
+
+std::string defaultConfigDir() {
+    return envOr("BAMBU_NATIVE_CONFIG_DIR", studioDataDir());
+}
+
+std::string defaultCertDir() {
+    const std::string programFiles = envOr("ProgramW6432", envOr("ProgramFiles", "C:\\Program Files"));
+    return envOr("BAMBU_NATIVE_CERT_DIR", programFiles + "\\Bambu Studio\\resources\\cert");
 }
 #else
 // Linux has no application bundle to borrow from. The setup script installs a
@@ -190,6 +264,16 @@ std::string defaultCertDir() {
 }
 #endif
 
+#if defined(_WIN32)
+template <typename T>
+T requiredSymbol(void *handle, const char *name) {
+    const FARPROC raw = GetProcAddress(static_cast<HMODULE>(handle), name);
+    if (!raw) {
+        throw std::runtime_error(std::string("missing native symbol ") + name + ": " + lastErrorText());
+    }
+    return reinterpret_cast<T>(raw);
+}
+#else
 void *symbol(void *handle, const char *name) {
     return dlsym(handle, name);
 }
@@ -205,6 +289,7 @@ T requiredSymbol(void *handle, const char *name) {
     }
     return reinterpret_cast<T>(raw);
 }
+#endif
 
 struct NativeApi {
     void *handle = nullptr;
@@ -230,20 +315,37 @@ struct NativeApi {
     FtTunnelSyncConnectFn ftTunnelSyncConnect = nullptr;
     FtTunnelReleaseFn ftTunnelRelease = nullptr;
     StartSendGcodeToSdcardFn startSendGcodeToSdcard = nullptr;
+#if defined(_WIN32)
+    GetVersionFn getVersion = nullptr;
+#endif
 
     ~NativeApi() {
+#if defined(_WIN32)
+        if (handle) FreeLibrary(static_cast<HMODULE>(handle));
+#else
         if (handle) dlclose(handle);
+#endif
     }
 };
 
 NativeApi loadApi() {
     const std::string plugin = envOr("BAMBU_NATIVE_PLUGIN", defaultPluginPath());
+#if defined(_WIN32)
+    // The plug-in opens BambuSource.dll by name for the file tunnel; make its
+    // own directory part of the search path before anything is loaded.
+    SetDllDirectoryW(widen(directoryOf(plugin)).c_str());
+    void *handle = loadLibraryAt(plugin);
+    if (!handle) {
+        throw std::runtime_error("could not load Bambu networking plug-in: " + plugin + " (" + lastErrorText() + ")");
+    }
+#else
     void *handle = dlopen(plugin.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
         const char *error = dlerror();
         throw std::runtime_error("could not load Bambu networking plug-in: " + plugin +
                                  (error ? std::string(" (") + error + ")" : std::string()));
     }
+#endif
 
     NativeApi api;
     api.handle = handle;
@@ -269,8 +371,30 @@ NativeApi loadApi() {
     api.ftTunnelCreate = requiredSymbol<FtTunnelCreateFn>(handle, "ft_tunnel_create");
     api.ftTunnelSyncConnect = requiredSymbol<FtTunnelSyncConnectFn>(handle, "ft_tunnel_sync_connect");
     api.ftTunnelRelease = requiredSymbol<FtTunnelReleaseFn>(handle, "ft_tunnel_release");
+#if defined(_WIN32)
+    api.getVersion = requiredSymbol<GetVersionFn>(handle, "bambu_network_get_version");
+#endif
     return api;
 }
+
+#if defined(_WIN32)
+// Bambu Studio updates its own plug-in copy. PrintParams is passed by value, so
+// a build with another layout would corrupt memory: accept only the release
+// lines whose bambu_networking.hpp matches the struct above, unless the caller
+// explicitly opts in. Mirrors BAMBU_NATIVE_WINDOWS_PLUGIN_LINES in the server.
+const char *const checkedPluginLines[] = {"02.09.01.", "02.09.02."};
+
+std::string checkedPluginVersion(const NativeApi &api) {
+    const std::string version = api.getVersion();
+    if (envOr("BAMBU_NATIVE_ALLOW_UNPINNED_PLUGIN") == "1") return version;
+    for (const char *line : checkedPluginLines) {
+        if (version.rfind(line, 0) == 0) return version;
+    }
+    throw std::runtime_error("Bambu networking plug-in " + (version.empty() ? std::string("<unknown>") : version) +
+                             " has not been checked against this helper (checked: 02.09.01.x, 02.09.02.x); "
+                             "set BAMBU_NATIVE_ALLOW_UNPINNED_PLUGIN=1 only after verifying its PrintParams layout");
+}
+#endif
 
 std::string localUrl(const std::string &host, const std::string &token) {
     return "bambu:///local/" + host + "?port=6000&user=bblp&passwd=" + token;
@@ -525,8 +649,7 @@ void runOperation(NativeApi &api, NativeOperation operation) {
                                  (commandOnly ? " requires host, access code, serial, and command JSON" :
                                                 " requires host, access code, serial, and file"));
     }
-    struct stat fileStat {};
-    if (!commandOnly && (stat(file.c_str(), &fileStat) != 0 || !S_ISREG(fileStat.st_mode))) {
+    if (!commandOnly && !isRegularFile(file)) {
         throw std::runtime_error(std::string("native ") + (uploadOnly ? "upload" : "print") +
                                  " file is not readable: " + file);
     }
@@ -792,8 +915,18 @@ void runOperation(NativeApi &api, NativeOperation operation) {
 // Load the plug-in and resolve every required symbol without any network
 // access. On Linux also load the file-tunnel library the plug-in opens from its
 // own directory, so missing system libraries surface at setup time.
-void runPluginCheck(const NativeApi &) {
-#if !defined(__APPLE__)
+void runPluginCheck(const NativeApi &api) {
+#if defined(_WIN32)
+    const std::string plugin = envOr("BAMBU_NATIVE_PLUGIN", defaultPluginPath());
+    const std::string source = directoryOf(plugin) + "\\BambuSource.dll";
+    const HMODULE tunnel = loadLibraryAt(source);
+    if (!tunnel) {
+        throw std::runtime_error("could not load Bambu tunnel library: " + source + ": " + lastErrorText());
+    }
+    FreeLibrary(tunnel);
+    outputLine("plugin_version=" + checkedPluginVersion(api));
+#elif !defined(__APPLE__)
+    (void)api;
     const std::string plugin = envOr("BAMBU_NATIVE_PLUGIN", defaultPluginPath());
     // Resolve beside the plug-in, never through the system library path.
     const std::string::size_type slash = plugin.find_last_of('/');
@@ -804,6 +937,8 @@ void runPluginCheck(const NativeApi &) {
         throw std::runtime_error("could not load Bambu tunnel library: " + source + (error ? std::string(": ") + error : std::string()));
     }
     dlclose(handle);
+#else
+    (void)api;
 #endif
     outputLine("plugin=ok");
 }
@@ -822,6 +957,10 @@ int main(int argc, char **argv) {
             return 2;
         }
         NativeApi api = loadApi();
+#if defined(_WIN32)
+        // Refuse an unchecked plug-in build before any agent is created.
+        if (!pluginCheck) checkedPluginVersion(api);
+#endif
         if (pluginCheck) runPluginCheck(api);
         if (probe) runProbe(api);
         if (mqttProbe) runMqttProbe(api);

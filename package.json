@@ -22,7 +22,8 @@
     "package:mcpb": "npm run build && node scripts/package-mcpb.mjs",
     "version": "node scripts/sync-manifest-version.mjs",
     "postinstall": "node scripts/install-patches.mjs",
-    "build:native": "sh scripts/build-bambu-native.sh"
+    "build:native": "sh scripts/build-bambu-native.sh",
+    "build:native:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-bambu-native.ps1"
   },
   "bin": {
     "bambu-printer-mcp": "dist/index.js",
@@ -39,6 +40,7 @@
     "native/*.cpp",
     "native/*.h",
     "scripts/build-bambu-native.sh",
+    "scripts/build-bambu-native.ps1",
     "scripts/setup-bambu-native.mjs"
   ],
   "keywords": [

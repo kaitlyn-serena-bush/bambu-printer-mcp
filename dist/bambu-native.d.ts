@@ -58,9 +58,29 @@ export type BambuNativeTemperatureCommand = {
 };
 /**
  * Hosts for which the native helper and Bambu's networking plug-in exist.
- * Bambu publishes its Linux plug-in for x86-64 only.
+ * Bambu publishes its Linux plug-in for x86-64 only, and the Windows helper is
+ * built for the x64 plug-in Bambu Studio installs.
  */
 export declare function isBambuNativePlatform(platform?: NodeJS.Platform, arch?: string): boolean;
+/** The plug-in followed by the tunnel library it loads from its own directory. */
+export declare const BAMBU_NATIVE_WINDOWS_LIBRARIES: readonly ["bambu_networking.dll", "BambuSource.dll"];
+/**
+ * Plug-in release lines whose PrintParams layout was compared with the helper.
+ * Mirrors checkedPluginLines in native/bambu-native-print.cpp, which enforces
+ * it against the loaded plug-in's own reported version.
+ */
+export declare const BAMBU_NATIVE_WINDOWS_PLUGIN_LINES: readonly ["02.09.01.", "02.09.02."];
+/**
+ * Windows borrows Bambu Studio's own installation, as macOS does: the plug-in
+ * and settings under %APPDATA%\BambuStudio and the certificates shipped in
+ * Bambu Studio's program folder. Mirrors the defaults in the helper.
+ */
+export declare function bambuNativeWindowsPaths(env?: NodeJS.ProcessEnv): {
+    helper: string;
+    plugin: string;
+    certDir: string;
+    configDir: string;
+};
 /**
  * Private directory used by `bambu-printer-mcp-native-setup` on Linux. Mirrors
  * nativeHomeDir() in native/bambu-native-print.cpp: empty values count as unset.
@@ -101,8 +121,8 @@ export declare function bambuNativeSetupCommand(version?: string, env?: NodeJS.P
 export declare function assertBambuNativeAvailable(): void;
 /**
  * True when X2D controls should use the native route. macOS keeps its
- * unconditional routing. Linux opts in only with a complete installation, so
- * stop, pause and heater-off keep their MQTT route otherwise.
+ * unconditional routing. Linux and Windows opt in only with a complete
+ * installation, so stop, pause and heater-off keep their MQTT route otherwise.
  */
 export declare function bambuNativeControlsAvailable(): boolean;
 /** Why native X2D controls are not used on this host, or undefined when they are. */

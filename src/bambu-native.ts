@@ -81,7 +81,8 @@ function firstExistingExecutable(candidates: string[]): string | undefined {
   return candidates.find((candidate) => {
     try {
       const stat = fs.statSync(candidate);
-      return stat.isFile() && (stat.mode & 0o111) !== 0;
+      // Windows has no execute bits; an .exe that exists can be started.
+      return stat.isFile() && (process.platform === "win32" || (stat.mode & 0o111) !== 0);
     } catch {
       return false;
     }
@@ -90,14 +91,48 @@ function firstExistingExecutable(candidates: string[]): string | undefined {
 
 /**
  * Hosts for which the native helper and Bambu's networking plug-in exist.
- * Bambu publishes its Linux plug-in for x86-64 only.
+ * Bambu publishes its Linux plug-in for x86-64 only, and the Windows helper is
+ * built for the x64 plug-in Bambu Studio installs.
  */
 export function isBambuNativePlatform(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch
 ): boolean {
-  return platform === "darwin" || (platform === "linux" && arch === "x64");
+  return platform === "darwin" || ((platform === "linux" || platform === "win32") && arch === "x64");
 }
+
+const NATIVE_PLATFORMS = "macOS, x86-64 Linux or x64 Windows";
+
+/** The plug-in followed by the tunnel library it loads from its own directory. */
+export const BAMBU_NATIVE_WINDOWS_LIBRARIES = ["bambu_networking.dll", "BambuSource.dll"] as const;
+
+/**
+ * Plug-in release lines whose PrintParams layout was compared with the helper.
+ * Mirrors checkedPluginLines in native/bambu-native-print.cpp, which enforces
+ * it against the loaded plug-in's own reported version.
+ */
+export const BAMBU_NATIVE_WINDOWS_PLUGIN_LINES = ["02.09.01.", "02.09.02."] as const;
+
+/**
+ * Windows borrows Bambu Studio's own installation, as macOS does: the plug-in
+ * and settings under %APPDATA%\BambuStudio and the certificates shipped in
+ * Bambu Studio's program folder. Mirrors the defaults in the helper.
+ */
+export function bambuNativeWindowsPaths(env: NodeJS.ProcessEnv = process.env) {
+  const win = path.win32;
+  const appData = env.APPDATA || win.join(env.USERPROFILE || os.homedir(), "AppData", "Roaming");
+  const programFiles = env.ProgramW6432 || env.ProgramFiles || "C:\\Program Files";
+  const studioData = win.join(appData, "BambuStudio");
+  return {
+    helper: path.resolve(PACKAGE_ROOT, "native", "bambu-native-print.exe"),
+    plugin: env.BAMBU_NATIVE_PLUGIN || win.join(studioData, "plugins", BAMBU_NATIVE_WINDOWS_LIBRARIES[0]),
+    certDir: env.BAMBU_NATIVE_CERT_DIR || win.join(programFiles, "Bambu Studio", "resources", "cert"),
+    configDir: env.BAMBU_NATIVE_CONFIG_DIR || studioData,
+  };
+}
+
+const windowsSetupHint =
+  "Install Bambu Studio and let it install its networking plug-in, then build the helper with `npm run build:native:windows` (needs the Visual Studio C++ build tools).";
 
 /**
  * Private directory used by `bambu-printer-mcp-native-setup` on Linux. Mirrors
@@ -221,9 +256,32 @@ function isRegularFile(file: string): boolean {
  */
 function resolveNativeInstall(): NativeInstall {
   if (!isBambuNativePlatform()) {
-    throw new Error("Bambu native transport requires macOS or x86-64 Linux and Bambu's networking plug-in.");
+    throw new Error(`Bambu native transport requires ${NATIVE_PLATFORMS} and Bambu's networking plug-in.`);
   }
   const helper = resolveNativeHelper();
+  if (process.platform === "win32") {
+    // The helper checks the loaded plug-in's version itself; hand it the same
+    // paths this check used so the two can never disagree.
+    const paths = bambuNativeWindowsPaths();
+    const certFile = process.env.BAMBU_NATIVE_CERT_FILE || BAMBU_NATIVE_CERTIFICATES[0];
+    if (!isRegularFile(paths.plugin)) {
+      throw new Error(`Bambu networking plug-in is not installed at ${paths.plugin}. ${windowsSetupHint}`);
+    }
+    for (const library of BAMBU_NATIVE_WINDOWS_LIBRARIES.slice(1)) {
+      if (!isRegularFile(path.join(path.dirname(paths.plugin), library))) {
+        throw new Error(`Bambu networking library ${library} is missing beside ${paths.plugin}. ${windowsSetupHint}`);
+      }
+    }
+    for (const certificate of new Set([certFile, ...BAMBU_NATIVE_CERTIFICATES.slice(1)])) {
+      if (!isRegularFile(path.join(paths.certDir, certificate))) {
+        throw new Error(`Bambu certificate ${certificate} is missing from ${paths.certDir}. ${windowsSetupHint}`);
+      }
+    }
+    return {
+      helper,
+      env: { BAMBU_NATIVE_PLUGIN: paths.plugin, BAMBU_NATIVE_CERT_DIR: paths.certDir, BAMBU_NATIVE_CONFIG_DIR: paths.configDir },
+    };
+  }
   if (process.platform !== "linux") return { helper, env: {} };
 
   const managed = bambuNativeManagedPaths();
@@ -282,8 +340,8 @@ export function assertBambuNativeAvailable(): void {
 
 /**
  * True when X2D controls should use the native route. macOS keeps its
- * unconditional routing. Linux opts in only with a complete installation, so
- * stop, pause and heater-off keep their MQTT route otherwise.
+ * unconditional routing. Linux and Windows opt in only with a complete
+ * installation, so stop, pause and heater-off keep their MQTT route otherwise.
  */
 export function bambuNativeControlsAvailable(): boolean {
   return bambuNativeUnavailableReason() === undefined;
@@ -292,7 +350,7 @@ export function bambuNativeControlsAvailable(): boolean {
 /** Why native X2D controls are not used on this host, or undefined when they are. */
 export function bambuNativeUnavailableReason(): string | undefined {
   if (process.platform === "darwin") return undefined;
-  if (process.platform !== "linux") return "Native X2D controls require macOS or x86-64 Linux.";
+  if (process.platform !== "linux" && process.platform !== "win32") return `Native X2D controls require ${NATIVE_PLATFORMS}.`;
   try {
     resolveNativeInstall();
     return undefined;
@@ -307,13 +365,17 @@ function resolveNativeHelper(): string {
   // this package; a package-local build could be stale after an update.
   const candidates = [
     configured,
-    process.platform === "linux" ? bambuNativeManagedPaths().helper : path.resolve(PACKAGE_ROOT, "native/bambu-native-print"),
+    process.platform === "linux" ? bambuNativeManagedPaths().helper
+      : process.platform === "win32" ? bambuNativeWindowsPaths().helper
+      : path.resolve(PACKAGE_ROOT, "native/bambu-native-print"),
   ].filter((value): value is string => Boolean(value));
   const helper = firstExistingExecutable(candidates);
   if (!helper) {
     throw new Error(process.platform === "linux"
       ? `Bambu native helper is not installed. ${linuxSetupHint()} Alternatively set BAMBU_NATIVE_HELPER.`
-      : "Bambu native helper is not installed. Build native/bambu-native-print with clang++ or set BAMBU_NATIVE_HELPER.");
+      : process.platform === "win32"
+        ? `Bambu native helper is not installed. ${windowsSetupHint} Alternatively set BAMBU_NATIVE_HELPER.`
+        : "Bambu native helper is not installed. Build native/bambu-native-print with clang++ or set BAMBU_NATIVE_HELPER.");
   }
   return helper;
 }

@@ -218,7 +218,8 @@ test("the Linux native home directory follows BAMBU_NATIVE_HOME, XDG_CONFIG_HOME
   assert.equal(isBambuNativePlatform("linux", "x64"), true);
   assert.equal(isBambuNativePlatform("linux", "arm64"), false, "Bambu publishes no arm64 Linux plug-in");
   assert.equal(isBambuNativePlatform("darwin", "arm64"), true);
-  assert.equal(isBambuNativePlatform("win32", "x64"), false);
+  assert.equal(isBambuNativePlatform("win32", "x64"), true);
+  assert.equal(isBambuNativePlatform("win32", "arm64"), false, "the Windows helper is built for the x64 plug-in");
 });
 
 test("compiled Linux helper resolves plug-in, certificate and config defaults", { skip: !canCompile && "requires Linux and a C++ compiler" }, async t => {

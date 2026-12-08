@@ -31,7 +31,7 @@ These preflight changes have automated regression coverage with intercepted prin
 | Single-colour BambuStudio CLI slicing | MCP slices via CLI with automatic BBL profile resolution | ✅ Works (verified H2S, H2D, X1C, P1S on 02.06.01.55). H2C requires Bambu Studio 2.4.0+ and `BAMBU_MODEL=h2c`. |
 | FULU/Orca CLI preparation (1.1.11+) | Same exact-machine gate and BBL dependency resolution | Regression-tested preparation and failure handling; live slicer/version validation remains separate. |
 | Multi-color BambuStudio CLI slicing | MCP prepares every filament slot's colour and a fallback tower position | Contributor-verified on Windows BambuStudio 02.08.02.60, including four-colour X2D slicing. See version limits below. |
-| X2D status and slicing | `BAMBU_MODEL=x2d` with an installed X2D preset | Available. Native printing additionally requires macOS or x86-64 Linux and the optional helper; legacy FTPS remains unsupported. |
+| X2D status and slicing | `BAMBU_MODEL=x2d` with an installed X2D preset | Available. Native printing additionally requires macOS, x86-64 Linux or x64 Windows and the optional helper; legacy FTPS remains unsupported. |
 | Pre-sliced `.gcode.3mf` → printer | MCP `print_3mf` | ✅ Works (verified live on Kingpin H2D) |
 | Other slicing combinations | Pre-slice in the GUI, then use `print_3mf` for a supported printer | Inspect the preview and use the printer's supported transport. |
 
@@ -122,13 +122,14 @@ on an exported multi-colour project. These were filed in
 The colour fix does not establish that every older-version or multi-material
 failure is resolved. Use a GUI-sliced project when a CLI combination fails.
 
-X2D has its own preset, status identification, and slicing support. On macOS and
-x86-64 Linux, `print_3mf` uses the optional native helper and Bambu's networking
+X2D has its own preset, status identification, and slicing support. On macOS,
+x86-64 Linux and x64 Windows, `print_3mf` uses the optional native helper and Bambu's networking
 plug-in, after the shared print safety checks. The job goes to a ready SD card or
 USB stick, otherwise to internal storage (eMMC).
-See native setup for [macOS](../README.md#x2d-native-transport-macos) and
-[Linux](../README.md#x2d-native-transport-linux). Other operating systems, and
-Linux without the helper, reject native print requests before slicing or connecting. Legacy
+See native setup for [macOS](../README.md#x2d-native-transport-macos),
+[Linux](../README.md#x2d-native-transport-linux) and
+[Windows](../README.md#x2d-native-transport-windows) (not yet hardware-tested). Other hosts, and
+Linux or Windows without the helper, reject native print requests before slicing or connecting. Legacy
 FTPS/remote-file starts remain unsupported; do not choose H2D as a substitute
 model. Existing H2S/H2D print routes remain unchanged.
 

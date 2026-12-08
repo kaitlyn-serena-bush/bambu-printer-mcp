@@ -304,7 +304,7 @@ export function ftpsRefusalHint(error: unknown, model: string | undefined): stri
   if (normalizeModel(model) === "x1c") {
     return ' X1C firmware 01.12.00.00 has been seen refusing every direct FTPS upload this way. ' +
       'Retry with connection_mode: "bambu_native", which uploads through Bambu Studio\'s networking plug-in ' +
-      '(on macOS, first run npm run build:native in the package directory; on Linux, bambu-printer-mcp-native-setup).';
+      '(on macOS, first run npm run build:native in the package directory; on Linux, bambu-printer-mcp-native-setup; on Windows, npm run build:native:windows).';
   }
   if ((error as { [SUPPRESS_STORAGE_HINT]?: boolean })?.[SUPPRESS_STORAGE_HINT]) return "";
   return " Check that the printer's SD card or USB drive is inserted, mounted, and writable (a freshly formatted drive may need a printer restart).";
@@ -313,7 +313,7 @@ export function ftpsRefusalHint(error: unknown, model: string | undefined): stri
 export function assertDirectPrintSupported(model: string | undefined, serial?: string): void {
   if (model?.trim().toLowerCase() === "x2d" || serial?.trim().toUpperCase().startsWith("20P")) {
     throw new Error(
-      "X2D direct printing is not supported through legacy MQTT/FTPS. Use the native eMMC route via print_3mf (macOS, or Linux with the native helper installed). " +
+      "X2D direct printing is not supported through legacy MQTT/FTPS. Use the native eMMC route via print_3mf (macOS, or Linux or Windows with the native helper installed). " +
       "X2D status and slicing remain available on all supported platforms."
     );
   }

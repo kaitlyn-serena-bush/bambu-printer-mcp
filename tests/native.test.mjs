@@ -12,6 +12,21 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { UNPINNED_PLUGIN_ENV, createFakeNativeHome } from "./fixtures/native-home.mjs";
 
+// Windows borrows Bambu Studio's installation. Point the server at a private
+// fake one so a developer's real Bambu Studio never decides a test.
+async function windowsInstall(t, { plugin = true, tunnelLibrary = true, certificates = true } = {}) {
+  const root = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-native-windows-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const plugins = path.join(root, "plugins");
+  const certDir = path.join(root, "cert");
+  await fs.mkdir(plugins);
+  await fs.mkdir(certDir);
+  if (plugin) await fs.writeFile(path.join(plugins, "bambu_networking.dll"), "");
+  if (tunnelLibrary) await fs.writeFile(path.join(plugins, "BambuSource.dll"), "");
+  if (certificates) for (const name of ["slicer_base64.cer", "printer.cer"]) await fs.writeFile(path.join(certDir, name), "");
+  return { BAMBU_NATIVE_PLUGIN: path.join(plugins, "bambu_networking.dll"), BAMBU_NATIVE_CERT_DIR: certDir, BAMBU_NATIVE_CONFIG_DIR: root };
+}
+
 const entry = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 const printerModule = new URL("../dist/printers/bambu.js", import.meta.url).href;
 
@@ -270,10 +285,17 @@ for (const [label, options, transport] of [
   ["linux without the tunnel library", { platform: "linux", tunnelLibrary: false }, "mqtt"],
   ["linux with an unpinned plug-in", { platform: "linux", unpinnedOptIn: false }, "mqtt"],
   ["linux arm64", { platform: "linux", arch: "arm64" }, "mqtt"],
-  ["win32", { platform: "win32" }, "mqtt"],
+  ["win32 with a complete install", { platform: "win32", windows: {} }, "helper"],
+  // Incomplete Windows installs keep the MQTT route too.
+  ["win32 without a native helper", { platform: "win32", windows: {}, installedHelper: false }, "mqtt"],
+  ["win32 without the plug-in", { platform: "win32", windows: { plugin: false } }, "mqtt"],
+  ["win32 without the tunnel library", { platform: "win32", windows: { tunnelLibrary: false } }, "mqtt"],
+  ["win32 without the certificates", { platform: "win32", windows: { certificates: false } }, "mqtt"],
+  ["win32 arm64", { platform: "win32", windows: {}, arch: "arm64" }, "mqtt"],
 ]) {
   test(`pause selects ${transport} on ${label}`, async t => {
-    const s = await server(t, options);
+    const { windows, ...rest } = options;
+    const s = await server(t, windows ? { ...rest, env: await windowsInstall(t, windows) } : rest);
     const result = await s.client.callTool({ name: "pause_print", arguments: {} });
     assert.notEqual(result.isError, true, JSON.stringify(result));
     const events = await s.events();
@@ -373,7 +395,7 @@ test("Linux X2D print without the helper names the setup command before touching
 
 for (const [label, options, message] of [
   ["a missing plug-in", { installedPlugin: false }, /networking plug-in is not installed.*bambu-printer-mcp-native-setup/],
-  ["an arm64 host", { arch: "arm64" }, /requires macOS or x86-64 Linux/],
+  ["an arm64 host", { arch: "arm64" }, /requires macOS, x86-64 Linux or x64 Windows/],
   ["a missing tunnel library", { tunnelLibrary: false }, /libBambuSource\.so is missing beside/],
   ["an unpinned plug-in", { unpinnedOptIn: false }, /is not the pinned Bambu plug-in 02\.09\.02\.50/],
 ]) {
@@ -387,14 +409,34 @@ for (const [label, options, message] of [
   });
 }
 
-test("Windows X2D print fails with a platform error before touching the printer", async t => {
-  const s = await server(t, { platform: "win32", model: "" });
+test("Windows X2D print hands the helper Bambu Studio's own plug-in, certificates and settings", async t => {
+  const install = await windowsInstall(t);
+  const s = await server(t, { platform: "win32", model: "", env: install });
   const result = await s.print({ use_ams: false });
-  assert.equal(result.isError, true);
-  assert.match(result.content[0].text, /requires macOS or x86-64 Linux/);
-  assert.deepEqual(await s.events(), []);
-  assert.deepEqual(s.prompts, ["model"]);
+  assert.notEqual(result.isError, true, JSON.stringify(result));
+  const call = (await s.events()).find(e => e.kind === "helper");
+  assert.equal(call.plugin, install.BAMBU_NATIVE_PLUGIN);
+  assert.equal(call.certDir, install.BAMBU_NATIVE_CERT_DIR);
+  assert.equal(call.configDir, install.BAMBU_NATIVE_CONFIG_DIR);
 });
+
+for (const [label, options, message] of [
+  ["a missing plug-in", { windows: { plugin: false } }, /networking plug-in is not installed.*build:native:windows/],
+  ["a missing tunnel library", { windows: { tunnelLibrary: false } }, /BambuSource\.dll is missing beside/],
+  ["missing certificates", { windows: { certificates: false } }, /certificate slicer_base64\.cer is missing/],
+  ["no helper", { windows: {}, installedHelper: false }, /native helper is not installed.*build:native:windows/],
+  ["an arm64 host", { windows: {}, arch: "arm64" }, /requires macOS, x86-64 Linux or x64 Windows/],
+]) {
+  test(`Windows X2D print with ${label} fails before touching the printer`, async t => {
+    const { windows, ...rest } = options;
+    const s = await server(t, { platform: "win32", model: "", ...rest, env: await windowsInstall(t, windows) });
+    const result = await s.print({ use_ams: false });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, message);
+    assert.deepEqual(await s.events(), []);
+    assert.deepEqual(s.prompts, ["model"]);
+  });
+}
 
 for (const options of [{ state: "RUNNING" }, { gcode: "M104 S400\n" }]) {
   test(`native print honors shared preflight: ${JSON.stringify(options)}`, async t => {

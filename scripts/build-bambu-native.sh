@@ -1,7 +1,8 @@
 #!/bin/sh
 
 # Build the optional adapter that calls Bambu's networking plug-in at runtime.
-# The plug-in itself is not bundled here. Supported hosts: macOS and Linux.
+# The plug-in itself is not bundled here. Supported hosts: macOS and Linux;
+# Windows uses scripts/build-bambu-native.ps1.
 # Usage: build-bambu-native.sh [--output PATH]
 set -eu
 
@@ -9,7 +10,7 @@ case "$(uname -s)" in
   Darwin) default_cxx=clang++ ;;
   Linux) default_cxx=c++ ;;
   *)
-    echo "The Bambu native helper supports macOS and Linux only." >&2
+    echo "This script builds on macOS and Linux. On Windows run: npm run build:native:windows" >&2
     exit 1
     ;;
 esac
