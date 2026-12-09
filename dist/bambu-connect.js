@@ -48,22 +48,45 @@ export function buildBambuConnectImportUrl(options) {
     url.searchParams.set("version", version);
     return url.toString();
 }
-export async function importFileViaBambuConnect(options) {
-    if (process.platform !== "darwin") {
-        throw new Error("Bambu Connect URL handoff is currently supported only on macOS.");
+/**
+ * Windows: Bambu Connect's installer registers the bambu-connect:// link.
+ * Returns the program that link opens, or undefined when it is not registered.
+ */
+async function windowsBambuConnectApp() {
+    for (const root of ["HKCU", "HKLM"]) {
+        try {
+            const { stdout } = await execFileAsync("reg.exe", ["query", `${root}\\Software\\Classes\\bambu-connect\\shell\\open\\command`, "/ve"], { encoding: "utf8", timeout: 10000, windowsHide: true });
+            const command = /REG_(?:EXPAND_)?SZ\s+(.+)/.exec(String(stdout))?.[1]?.trim();
+            if (!command)
+                continue;
+            return /^"([^"]+)"/.exec(command)?.[1] ?? command.split(/\s+/)[0];
+        }
+        catch { /* not registered under this root */ }
     }
-    if (!fs.existsSync(BAMBU_CONNECT_APP_PATH)) {
-        throw new Error(`Bambu Connect is not installed at ${BAMBU_CONNECT_APP_PATH}.`);
+    return undefined;
+}
+export async function importFileViaBambuConnect(options) {
+    if (process.platform !== "darwin" && process.platform !== "win32") {
+        throw new Error("Bambu Connect URL handoff is supported on macOS and Windows.");
+    }
+    const appPath = process.platform === "win32" ? await windowsBambuConnectApp() : BAMBU_CONNECT_APP_PATH;
+    if (!appPath || !fs.existsSync(appPath)) {
+        throw new Error(process.platform === "win32"
+            ? "Bambu Connect is not installed: its bambu-connect:// link is not registered. Install Bambu Connect from Bambu Lab and sign in once."
+            : `Bambu Connect is not installed at ${BAMBU_CONNECT_APP_PATH}.`);
     }
     const filePath = resolveImportFilePath(options.filePath);
     const name = options.name?.trim() || defaultImportName(filePath);
     const version = options.version?.trim() || "1.0.0";
     const url = buildBambuConnectImportUrl({ filePath, name, version });
-    const { stdout, stderr } = await execFileAsync("/usr/bin/open", ["-a", BAMBU_CONNECT_APP_PATH, url], { encoding: "utf8", timeout: 30000 });
+    // Windows: hand the link to the shell without cmd.exe, which would split it at "&".
+    const { stdout, stderr } = process.platform === "win32"
+        ? await execFileAsync("rundll32.exe", ["url.dll,FileProtocolHandler", url], { encoding: "utf8", timeout: 30000, windowsHide: true })
+        : await execFileAsync("/usr/bin/open", ["-a", BAMBU_CONNECT_APP_PATH, url], { encoding: "utf8", timeout: 30000 });
     return {
         status: "handoff_ready",
         app: "Bambu Connect",
-        app_path: BAMBU_CONNECT_APP_PATH,
+        app_path: appPath,
         route: BAMBU_CONNECT_SCHEME,
         file_path: filePath,
         project_name: name,
