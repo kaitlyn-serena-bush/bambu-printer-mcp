@@ -213,6 +213,13 @@ function nativeExternalStorage(tryEmmcPrint: boolean | undefined, raw: unknown, 
   return external;
 }
 
+/** How the direct LAN route delivers the job: an explicit file_transfer wins, then BAMBU_FILE_TRANSFER. */
+function resolveFileTransfer(args: any): "ftps" | "http" {
+  const value = String(args?.file_transfer ?? process.env.BAMBU_FILE_TRANSFER ?? "ftps").trim().toLowerCase();
+  if (value !== "ftps" && value !== "http") throw new Error('file_transfer must be "ftps" or "http".');
+  return value;
+}
+
 function assertNativeInternalStorage(model: string, raw: unknown): void {
   if (model === "x1c" && !internalPrintingSupported(raw)) {
     throw new Error("X1C internal printing is not advertised in the fresh status. Use a ready SD card or USB stick, or native_route \"cloud\" to send through Bambu's cloud as Bambu Studio does; unsupported internal storage requests are refused.");
@@ -3680,6 +3687,7 @@ class BambuPrinterMCPServer {
                   description: "Print path: bambu_connect hands a printable file to the signed-in Bambu Connect app for cloud-mode review; X2D otherwise defaults to bambu_native (Bambu Studio's installed local networking plug-in, storing the job on a ready SD card or USB stick, otherwise internal eMMC); X1C may opt in to bambu_native, for example when its firmware refuses FTPS uploads with 553; lan_mqtt_ftps is the legacy direct MQTT/FTPS path; bambu_network uses the FULU bridge."
                 },
                 try_emmc_print: { type: "boolean", description: "X2D native printing: true stores the job on internal storage (eMMC), false on the SD card or USB stick (refused unless the printer reports one ready). Omit to use the card when ready, else eMMC; X1C requires fresh advertised internal-printing support before using eMMC. BAMBU_NATIVE_TRY_EMMC_PRINT sets a server default." },
+                file_transfer: { type: "string", enum: ["ftps", "http"], description: "With connection_mode lan_mqtt_ftps: ftps (default) uploads the job to the printer's SD card or storage; http serves the file from this computer for the printer to download into its own cache, which needs no SD card (verified on an X1C in LAN Only mode with Developer Mode on). The file is served only to the printer's address, on a one-time path, until it is downloaded. BAMBU_FILE_TRANSFER sets a server default." },
                 native_route: { type: "string", enum: ["lan", "cloud"], description: "With connection_mode bambu_native: lan (default) sends the job straight to the printer, which needs a ready SD card or USB stick, or internal-printing support; cloud sends it through Bambu's cloud with the account Bambu Studio is signed in to, as Studio's Print button does for a cloud-bound printer without a card. The cloud route needs no card, uploads the job to Bambu's servers, and requires the printer to be bound to that account and not in LAN Only mode. The same file inspection, AMS mapping and fresh printer-state checks apply. BAMBU_NATIVE_PRINT_ROUTE sets a server default." },
                 connection_type: { type: "string", enum: ["cloud", "lan"], description: "BambuNetwork connection type when connection_mode is bambu_network; cloud uses restored internet printing, lan uses local bridge printing." },
                 bambu_network_method: { type: "string", enum: BAMBU_NETWORK_PRINT_METHODS, description: "FULU print method when connection_mode is bambu_network; defaults to start_local_print for lan, and for cloud to Bambu Studio's order: start_local_print_with_record, then start_print if that fails." },
@@ -5306,6 +5314,7 @@ class BambuPrinterMCPServer {
               ...callerPrintOptions(args),
               timelapse: args?.timelapse !== undefined ? Boolean(args.timelapse) : undefined,
               onUploadProgress: reportUpload,
+              fileTransfer: resolveFileTransfer(args),
             });
             // Report what the printer did, not merely that a command was published.
             break;

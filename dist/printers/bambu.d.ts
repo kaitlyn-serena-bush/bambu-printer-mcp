@@ -51,6 +51,12 @@ interface BambuPrintOptionsInternal {
      */
     amsSlots?: number[];
     md5?: string;
+    /**
+     * How the job reaches the printer. "ftps" (default) uploads it to the
+     * printer's SD card or storage; "http" serves it from this computer and the
+     * printer downloads it into its own cache, which needs no SD card.
+     */
+    fileTransfer?: "ftps" | "http";
 }
 export declare class TolerantBambuClient extends BambuClient {
     publish(message: string | object): Promise<void>;

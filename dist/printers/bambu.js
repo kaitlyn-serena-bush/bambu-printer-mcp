@@ -27,6 +27,7 @@ import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "./camera-models.js";
 import { directPrintOptionReport, resolveStudioPrintOptions, usedNozzleCount } from "../studio-print-options.js";
 import { Client as FTPClient } from "basic-ftp";
 import { uploadBytes } from "./ftp-upload.js";
+import { servePrintFile } from "./http-serve.js";
 import { mergeBambuReport } from "./report-merge.js";
 import * as mqtt from "mqtt";
 import { BambuClient, GCodeFileCommand, GCodeLineCommand, PrinterModel, PushAllCommand, UpdateFanCommand, UpdateLightCommand, } from "bambu-node";
@@ -1161,9 +1162,11 @@ export class BambuImplementation {
         const usesH2ProjectFile = isH2 || isP2S;
         const remoteProjectPath = isH2 || isA1 ? remoteFileName : `cache/${remoteFileName}`;
         const remoteUploadPath = `/${remoteProjectPath}`;
-        const projectUrl = usesH2ProjectFile
+        let projectUrl = usesH2ProjectFile
             ? `ftp:///${remoteProjectPath}`
             : `file:///sdcard/${remoteProjectPath}`;
+        const overHttp = options.fileTransfer === "http";
+        let served;
         const inspection = await inspectPrintFile(options.filePath, {
             model, nozzleDiameters: options.nozzleDiameters, plateIndex: options.plateIndex ?? 0, bedType: options.bedType,
         });
@@ -1291,13 +1294,20 @@ export class BambuImplementation {
             validatePrinterState(confirmedStatus, requirements);
         this.assertPrintPreflight(confirmedStatus, preflight);
         assertActive();
-        try {
-            await this.ftpUpload(host, token, options.filePath, remoteUploadPath, options.onUploadProgress);
+        if (overHttp) {
+            if (legacyContainer)
+                throw new Error("file_transfer \"http\" needs the project_file route; this legacy .gcode.3mf job uses gcode_file. Export a .3mf project instead.");
+            served = await servePrintFile(options.filePath, host, remoteFileName);
+            projectUrl = served.url;
         }
-        catch (error) {
-            // Nothing has been sent to the printer but (part of) a file, so the print certainly did not start.
-            throw new PrinterRefusal("printer-upload-failed", `The print file did not reach the printer (${error instanceof Error ? error.message : String(error)}). No print was started.${ftpsRefusalHint(error, model)}`);
-        }
+        else
+            try {
+                await this.ftpUpload(host, token, options.filePath, remoteUploadPath, options.onUploadProgress);
+            }
+            catch (error) {
+                // Nothing has been sent to the printer but (part of) a file, so the print certainly did not start.
+                throw new PrinterRefusal("printer-upload-failed", `The print file did not reach the printer (${error instanceof Error ? error.message : String(error)}). No print was started.${ftpsRefusalHint(error, model)}`);
+            }
         // Uploads can be long. Recheck current state before the command is dispatched.
         const dispatchStatus = await this.getSafetyStatus(host, serial, token);
         if (legacyContainer)
@@ -1406,11 +1416,28 @@ export class BambuImplementation {
         }
         catch (error) {
             watcher.dispose();
+            await served?.close();
             throw error;
         }
         this.recordCheckedJob(host, serial, remoteProjectPath, requirements, resumeFile);
         await new Promise((resolve) => setTimeout(resolve, 300));
-        const dispatch = await watcher.settled();
+        let dispatch;
+        let downloaded;
+        try {
+            dispatch = await watcher.settled();
+            // The printer downloads after it accepts the command; keep serving until it has the file.
+            // A started job is mid-download at the latest, so a large file gets time to finish.
+            if (served)
+                downloaded = await served.fetched(dispatch === "started" ? 600000 : 60000);
+        }
+        finally {
+            await served?.close();
+        }
+        if (served && !downloaded && dispatch !== "started") {
+            throw new Error("The print command was sent, but the printer did not download the file from this computer. " +
+                "Check that the printer is in LAN Only mode with Developer Mode on, and that this computer's firewall allows the printer to connect. " +
+                "Check get_printer_status before sending again.");
+        }
         return {
             status: "success",
             calibration,

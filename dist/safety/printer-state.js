@@ -134,8 +134,11 @@ export function finiteNumber(value) {
  * X2D, H2C (a fresh report after a Stop: FAILED, print_error 0, fail_reason
  * "50348044", the stopped job's name and file), and H2D (firmware 01.03.00.00,
  * #200: FAILED, print_error 0, fail_reason 50348044, the stopped job's name).
+ * X1C (firmware 01.12.00.00, 2026-12-08, after a Stop from Bambu Connect and after an
+ * MQTT stop in Developer Mode: FAILED, print_error 0, fail_reason "50348044", the
+ * stopped job's name and file).
  * Add a model only with that hardware evidence. */
-export const CANCELLED_JOB_MODELS = new Set(["x2d", "h2c", "h2d"]);
+export const CANCELLED_JOB_MODELS = new Set(["x2d", "h2c", "h2d", "x1c"]);
 /**
  * X2D, H2C and H2D retain FAILED after a canceled job even with no active print error.
  * Bambu Studio classifies FAILED as a finished job; its v02.08.02.61

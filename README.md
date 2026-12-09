@@ -1146,7 +1146,16 @@ The server passes the helper Bambu Studio's plug-in, its certificates (`%Program
 
 Routing, safety checks and the authorization handshake are the same as described for macOS above. Validation (2026-12-08, contributor): built with MSVC 14.44 (Build Tools 2022) on Windows 11; `--check-plugin` loads Bambu Studio 02.09.01.70's plug-in and reads its version (02.09.01.54). No LAN print has been run from Windows yet, so treat a first one as a test and watch it.
 
-#### Native cloud route (no SD card)
+#### Printing without an SD card (`file_transfer: "http"`)
+
+On the direct LAN route (`connection_mode: "lan_mqtt_ftps"`), `file_transfer: "http"` skips the FTPS upload. The server serves the checked file from this computer and puts that address in the print command; the printer downloads the job into its own cache, as it does for a cloud print, and prints it. No SD card or USB stick is needed. `BAMBU_FILE_TRANSFER=http` makes it the default.
+
+- The printer must accept direct commands: LAN Only mode with Developer Mode on. In cloud mode it answers `mqtt message verify failed` (error 05024007).
+- The file is served only to the printer's address, on a one-time random path, and the listener closes once the printer has the file.
+- This computer's firewall must let the printer connect to the server process.
+- Verified 2026-12-08 on an X1C (firmware 01.12.00.00, no SD card) from Windows: the printer sent `HEAD` then `GET`, reported `RUNNING`, and `cancel_print` stopped it. Other models are untested; the legacy `.gcode.3mf` `gcode_file` route is not supported.
+
+### Native cloud route (no SD card)
 
 The native route normally sends the job straight to the printer over the LAN, which on an X1C needs a ready SD card or USB stick unless the printer advertises internal printing. Bambu Studio's Print button has a second path for a cloud-bound printer without a card: it uploads the job to Bambu's cloud, and the cloud hands it to the printer. `native_route: "cloud"` on `print_3mf` (with `connection_mode: "bambu_native"`), or `BAMBU_NATIVE_PRINT_ROUTE=cloud` as a server default, takes that path through the same plug-in call (`start_print`).
 

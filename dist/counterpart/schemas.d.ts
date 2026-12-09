@@ -365,7 +365,7 @@ export declare const PRINT_PROGRESS_OUTPUT_SCHEMA: {
                     };
                     severity: {
                         type: string;
-                        enum: ("fatal" | "error" | "info" | "warning")[];
+                        enum: ("fatal" | "warning" | "error" | "info")[];
                     };
                     message: {
                         type: string;

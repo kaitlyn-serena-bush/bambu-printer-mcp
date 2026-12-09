@@ -27,6 +27,7 @@ import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "./camera-models.js";
 import { directPrintOptionReport, resolveStudioPrintOptions, usedNozzleCount, type CallerPrintOptions } from "../studio-print-options.js";
 import { Client as FTPClient, type FileInfo } from "basic-ftp";
 import { uploadBytes } from "./ftp-upload.js";
+import { servePrintFile, type ServedPrintFile } from "./http-serve.js";
 import { mergeBambuReport } from "./report-merge.js";
 import * as mqtt from "mqtt";
 import {
@@ -381,6 +382,12 @@ interface BambuPrintOptionsInternal {
    */
   amsSlots?: number[];
   md5?: string;
+  /**
+   * How the job reaches the printer. "ftps" (default) uploads it to the
+   * printer's SD card or storage; "http" serves it from this computer and the
+   * printer downloads it into its own cache, which needs no SD card.
+   */
+  fileTransfer?: "ftps" | "http";
 }
 
 interface ProjectFileMetadata {
@@ -1327,9 +1334,11 @@ export class BambuImplementation {
     const usesH2ProjectFile = isH2 || isP2S;
     const remoteProjectPath = isH2 || isA1 ? remoteFileName : `cache/${remoteFileName}`;
     const remoteUploadPath = `/${remoteProjectPath}`;
-    const projectUrl = usesH2ProjectFile
+    let projectUrl = usesH2ProjectFile
       ? `ftp:///${remoteProjectPath}`
       : `file:///sdcard/${remoteProjectPath}`;
+    const overHttp = options.fileTransfer === "http";
+    let served: ServedPrintFile | undefined;
 
     const inspection = await inspectPrintFile(options.filePath, {
       model, nozzleDiameters: options.nozzleDiameters, plateIndex: options.plateIndex ?? 0, bedType: options.bedType,
@@ -1476,7 +1485,11 @@ export class BambuImplementation {
     else validatePrinterState(confirmedStatus, requirements);
     this.assertPrintPreflight(confirmedStatus, preflight);
     assertActive();
-    try {
+    if (overHttp) {
+      if (legacyContainer) throw new Error("file_transfer \"http\" needs the project_file route; this legacy .gcode.3mf job uses gcode_file. Export a .3mf project instead.");
+      served = await servePrintFile(options.filePath, host, remoteFileName);
+      projectUrl = served.url;
+    } else try {
       await this.ftpUpload(host, token, options.filePath, remoteUploadPath, options.onUploadProgress);
     } catch (error) {
       // Nothing has been sent to the printer but (part of) a file, so the print certainly did not start.
@@ -1578,10 +1591,22 @@ export class BambuImplementation {
     const watcher = this.watchDispatch(printer, host, serial, token, dispatchStatus, assertActive);
     this.recordFlightDispatch(host,serial,remoteProjectPath,requirements,resumeFile);
     markPrintCommandSent();
-    try { await printer.publish(projectFileCmd); } catch (error) { watcher.dispose(); throw error; }
+    try { await printer.publish(projectFileCmd); } catch (error) { watcher.dispose(); await served?.close(); throw error; }
     this.recordCheckedJob(host, serial, remoteProjectPath, requirements, resumeFile);
     await new Promise((resolve) => setTimeout(resolve, 300));
-    const dispatch = await watcher.settled();
+    let dispatch: Awaited<ReturnType<typeof watcher.settled>>;
+    let downloaded: boolean | undefined;
+    try {
+      dispatch = await watcher.settled();
+      // The printer downloads after it accepts the command; keep serving until it has the file.
+      // A started job is mid-download at the latest, so a large file gets time to finish.
+      if (served) downloaded = await served.fetched(dispatch === "started" ? 600_000 : 60_000);
+    } finally { await served?.close(); }
+    if (served && !downloaded && dispatch !== "started") {
+      throw new Error("The print command was sent, but the printer did not download the file from this computer. " +
+        "Check that the printer is in LAN Only mode with Developer Mode on, and that this computer's firewall allows the printer to connect. " +
+        "Check get_printer_status before sending again.");
+    }
 
     return {
       status: "success",
